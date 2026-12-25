@@ -5,7 +5,7 @@ struct Message: Codable {
     var command = ""
     var who: String?, title: String?, text: String?, action: String?
     var serial: String?, testFolder: String?, root: String?
-    var force: Bool?, changed: Bool?
+    var force: Bool?, changed: Bool?, skipped: Int?
     var items: [String]?
     var transfer: Transfer?
     var state: Snapshot?
@@ -63,6 +63,12 @@ enum Control {
     static func connect() -> Socket? {
         let socket = Socket(fd: Darwin.socket(AF_UNIX, SOCK_STREAM, 0))
         return withAddress({ Darwin.connect(socket.fd, $0, $1) }) == 0 ? socket : nil
+    }
+
+    /// `hafs status`와 MCP가 함께 쓰는 답. 켜져 있지 않으면 `state`가 nil이다.
+    static func status() -> (state: Snapshot?, text: String) {
+        let reply = ask(Message(command: "status"), timeout: 5)
+        return (reply?.state, reply?.text ?? reply?.error ?? "앱이 꺼져 있거나 응답이 없습니다.")
     }
 
     /// 켜져 있지 않거나 제한 시간 안에 답이 없으면 nil

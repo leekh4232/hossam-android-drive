@@ -143,7 +143,7 @@ try:
     if APP:
         texts = [a["who"] + a["text"] for a in status()["activity"]]
         check("앱에 AI가 한 일이 남음", "AI지운 것 되돌리기 완료" in texts and any(t.startswith("명령push") for t in texts), texts[:5])
-    check("휴대폰에 임시 파일 없음", not shell(f"find {ROOT} -name '.hafs-*.part'").strip())
+    check("기기에 임시 파일 없음", not shell(f"find {ROOT} -name '.hafs-*.part'").strip())
 finally:
     if app: app.terminate(); check("앱 정상 종료", app.wait(30) == 0)
     shell(f"[ -e {ROOT}/.hafs-test ] && rm -r {ROOT}")

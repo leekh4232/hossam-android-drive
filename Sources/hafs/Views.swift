@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 시안 B(design/shared.css)의 색
+/// 화면의 색
 private enum Tint {
     static let accent = pair(0x0064d6, 0x0a69d8)
     static let accentText = pair(0x0056b8, 0x7bb9ff)
@@ -34,6 +34,7 @@ struct MainView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     if let problem = model.now.problem { ProblemNotice(model: model, text: problem) }
+                    if let name = model.now.refused { RefusedNotice(model: model, name: name) }
                     switch model.tab {
                     case .device: DevicePanel(model: model)
                     case .transfer: TransferPanel(model: model)
@@ -49,14 +50,14 @@ struct MainView: View {
         .foregroundColor(Tint.text)
         .background(Tint.window)
         .frame(width: 380)
-        .alert("아직 휴대폰에 저장하는 중입니다", isPresented: asking(.eject)) {
-            Button("마친 뒤 꺼내기") { model.act { $0.eject(force: false) } }
+        .alert("아직 \(model.now.name)에 저장하는 중입니다", isPresented: asking(.eject)) {
+            Button("마친 뒤 꺼내기") { model.ejectNow() }
             Button("취소", role: .cancel) {}
         } message: { Text("남은 전송을 모두 마친 뒤 꺼냅니다. 그때까지 케이블을 뽑지 마세요.") }
         .alert("보관함을 비울까요?", isPresented: asking(.emptyTrash)) {
             Button("비우기", role: .destructive) { model.act { $0.emptyTrash() } }
             Button("취소", role: .cancel) {}
-        } message: { Text("보관한 파일이 휴대폰에서 완전히 사라지며 되돌릴 수 없습니다.") }
+        } message: { Text("보관한 파일이 \(model.now.name)에서 완전히 사라지며 되돌릴 수 없습니다.") }
     }
 
     private func asking(_ question: AppModel.Question) -> Binding<Bool> {
@@ -66,7 +67,7 @@ struct MainView: View {
 
 // MARK: 연결 선
 
-/// 이 앱의 상징. 맥과 휴대폰을 잇는 선 하나로 연결, 진행, 끊김을 모두 보여 준다.
+/// 이 앱의 상징. 맥과 기기를 잇는 선 하나로 연결, 진행, 끊김을 모두 보여 준다.
 private struct DeviceHeader: View {
     let now: Snapshot
 
@@ -75,9 +76,9 @@ private struct DeviceHeader: View {
             HStack(spacing: 10) {
                 end(MacShape(), "이 맥")
                 line.frame(height: 6)
-                end(PhoneShape(), now.device ?? "휴대폰")
+                end(PhoneShape(), now.name)
             }
-            Text(caption).fontWeight(.semibold).foregroundColor(now.phase == .stalled ? Tint.dangerText : Tint.text)
+            Text(now.caption).fontWeight(.semibold).foregroundColor(now.phase == .stalled ? Tint.dangerText : Tint.text)
             if now.isOpen, let total = now.total, let available = now.available, total > 0 {
                 VStack(spacing: 4) {
                     Meter(value: 1 - Double(available) / Double(total), color: Tint.text2)
@@ -115,20 +116,6 @@ private struct DeviceHeader: View {
             }
         }
     }
-
-    private var caption: String {
-        switch now.phase {
-        case .waiting: now.unsent > 0 && now.problem != nil ? "전송 중에 연결이 끊겼습니다" : "연결되지 않음"
-        case .unauthorized: "휴대폰에서 이 컴퓨터를 허용해 주세요"
-        case .connecting: "연결하는 중"
-        case .stalled: "휴대폰이 응답하지 않습니다"
-        case .ejecting: now.isBusy ? "마저 저장한 뒤 꺼냅니다 \(percent)" : "꺼내는 중"
-        case .ejected: "꺼냈습니다. 케이블을 뽑으셔도 됩니다."
-        case .connected: now.isBusy ? "\(now.progress.waiting)개를 전송하는 중 \(percent)" : "USB로 연결됨"
-        }
-    }
-
-    private var percent: String { "\(Int(now.progress.fraction * 100))%" }
 }
 
 private struct Meter: View {
@@ -146,7 +133,7 @@ private struct Meter: View {
     }
 }
 
-/// 24칸 눈금에 그린 시안의 그림
+/// 24칸 눈금에 그린 그림
 private struct MacShape: Shape {
     func path(in rect: CGRect) -> Path {
         var path = Path(roundedRect: CGRect(x: 4.5, y: 5, width: 15, height: 10), cornerRadius: 1.5)
@@ -247,6 +234,18 @@ private struct ProblemNotice: View {
     }
 }
 
+/// Finder가 복사하는지 옮기는지 볼륨은 알 수 없다. 숨은 항목만 몰래 빼면 옮길 때 원본이 지워지므로 거절하고 까닭을 알린다.
+private struct RefusedNotice: View {
+    @ObservedObject var model: AppModel
+    let name: String
+    var body: some View {
+        Notice(kind: .plain, title: "숨은 항목이 있어 다 넣지 못했습니다",
+               text: "「\(name)」처럼 점으로 시작하는 항목과 맨 위의 Android 폴더는 넣을 수 없습니다. 이런 항목이 든 폴더를 Finder로 넣으면 폴더 전체가 멈춥니다. 원본은 맥에 그대로 있습니다. 숨은 항목만 빼고 넣으려면 터미널에서 hafs push를 쓰세요. 뺀 개수는 「AI 활동」에 남습니다.") {
+            Button("닫기") { model.act { $0.clearRefused() } }.buttonStyle(Push())
+        }
+    }
+}
+
 private struct Fine: View {
     let text: String
     init(_ text: String) { self.text = text }
@@ -263,7 +262,7 @@ private struct DevicePanel: View {
         if now.isOpen {
             if !now.settings.sawTrashNotice {
                 Notice(kind: .plain, title: "지운 파일은 맥의 휴지통으로 가지 않습니다",
-                       text: "Finder에서 지우면 「바로 삭제된다」고 묻습니다. 실제로는 휴대폰의 숨은 보관함으로 옮기므로 이 창에서 되돌릴 수 있습니다. 비우기 전까지는 휴대폰의 공간을 씁니다. 덮어쓴 파일의 원래 내용은 되돌릴 수 없습니다. 시스템 파일과 앱 내부 파일은 보이지 않습니다.") {
+                       text: "Finder에서 지우면 「바로 삭제된다」고 묻습니다. 실제로는 \(now.name)의 숨은 보관함으로 옮기므로 이 창에서 되돌릴 수 있습니다. 비우기 전까지는 기기의 공간을 씁니다. 덮어쓴 파일의 원래 내용은 되돌릴 수 없습니다. 시스템 파일과 앱 내부 파일은 보이지 않습니다.") {
                     Button("알겠습니다") { model.setting(\.sawTrashNotice).wrappedValue = true }.buttonStyle(Push(kind: .primary))
                 }
             }
@@ -287,14 +286,14 @@ private struct DevicePanel: View {
     }
 }
 
-/// adb에는 허용을 기다리는 휴대폰만 보인다. 그 앞 단계는 어디까지 했는지 알 수 없어 모두 펼쳐 둔다.
+/// adb에는 허용을 기다리는 기기만 보인다. 그 앞 단계는 어디까지 했는지 알 수 없어 모두 펼쳐 둔다.
 private struct Guide: View {
     let asking: Bool
     private static let steps = [
         ("USB 케이블로 연결", "데이터 전송이 되는 케이블을 써 주세요."),
-        ("개발자 옵션 켜기", "휴대폰 설정의 휴대전화 정보(소프트웨어 정보)에서 「빌드 번호」를 7번 누릅니다."),
+        ("개발자 옵션 켜기", "기기 설정의 「휴대전화 정보」나 「태블릿 정보」(소프트웨어 정보)에서 「빌드 번호」를 7번 누릅니다."),
         ("USB 디버깅 켜기", "설정의 개발자 옵션에서 「USB 디버깅」을 켭니다."),
-        ("이 컴퓨터 허용", "휴대폰에 뜬 질문에서 「허용」을 누릅니다. 질문이 안 보이면 케이블을 다시 꽂아 주세요."),
+        ("이 컴퓨터 허용", "기기에 뜬 질문에서 「허용」을 누릅니다. 질문이 안 보이면 케이블을 다시 꽂아 주세요."),
     ]
 
     var body: some View {
@@ -315,7 +314,8 @@ private struct Guide: View {
                     }
                 }
             }
-            Fine("USB 디버깅을 허용한 컴퓨터는 휴대폰의 파일과 설정을 다룰 수 있습니다. 본인 컴퓨터에서만 허용해 주세요.")
+            Fine("허용했는데도 연결되지 않으면 Parallels 같은 가상 컴퓨터가 USB 기기를 쓰고 있는지 확인해 주세요. 그동안은 맥에서 보이지 않습니다.")
+            Fine("USB 디버깅을 허용한 컴퓨터는 기기의 파일과 설정을 다룰 수 있습니다. 본인 컴퓨터에서만 허용해 주세요.")
         }
     }
 }
@@ -369,10 +369,10 @@ private struct TransferPanel: View {
     @ObservedObject var model: AppModel
     var body: some View {
         let progress = model.now.progress, busy = model.now.isBusy
-        if model.now.unsent > 0 { UnsentNotice(model: model) }
+        if model.now.unsent > 0 && !model.now.resending { UnsentNotice(model: model) }
         if busy {
             Text("완료될 때까지 케이블을 뽑지 마세요.").fontWeight(.semibold)
-            Fine("Finder의 복사가 끝난 뒤에도 휴대폰에 저장하는 일이 이어집니다.")
+            Fine("Finder의 복사가 끝난 뒤에도 \(model.now.name)에 저장하는 일이 이어집니다.")
         }
         if progress.items.isEmpty && model.now.unsent == 0 {
             Text("진행 중인 전송이 없습니다. Finder에서 파일을 끌어다 놓으면 여기에 나타납니다.").foregroundColor(Tint.text2)
@@ -420,7 +420,7 @@ private struct TransferRow: View {
         switch item.state {
         case .wait: "기다리는 중, \(sizeText(item.size))"
         case .run: "\(sizeText(item.done)) / \(sizeText(item.size))"
-        case .done: "휴대폰에 저장됨, \(sizeText(item.size))"
+        case .done: "기기에 저장됨, \(sizeText(item.size))"
         case .fail: "보내지 못함. \(item.note ?? "")"
         }
     }
@@ -491,6 +491,7 @@ private struct SettingsPanel: View {
             toggle("AI 제어 허용", model.setting(\.allowAI))
         }
         if let error = model.loginError { Text(error).foregroundColor(Tint.dangerText) }
+        Fine("창을 닫아도 메뉴 막대에서 계속 켜져 있습니다. 끝내려면 메뉴 막대 아이콘에서 「종료」를 누르세요.")
         Fine("AI의 삭제와 덮어쓰기는 항상 이 창에서 확인받습니다. 끌 수 없습니다.")
     }
 

@@ -1,6 +1,6 @@
 import Foundation
 
-/// 마운트하지 않고 휴대폰의 파일을 바로 다루는 일. 명령줄과 MCP가 함께 쓴다.
+/// 마운트하지 않고 기기의 파일을 바로 다루는 일. 명령줄과 MCP가 함께 쓴다.
 struct Remote {
     let adb: Adb
     let root: String
@@ -12,7 +12,7 @@ struct Remote {
     struct Device: Encodable { let serial, state: String }
     struct Item: Encodable { let name, path, type: String; let size: UInt64?; let modified: String }
     struct Listing: Encodable { let path: String; let total, offset: Int; let has_more: Bool; let next_offset: Int?; let items: [Item] }
-    struct Copied: Encodable { let files: Int; let bytes: UInt64; let saved, skipped: [String] }
+    struct Copied: Encodable { let files: Int; let bytes: UInt64; let saved, skipped: [String]; let skipped_count: Int }
     struct Changed: Encodable { let path: String }
     struct Deleted: Encodable { let deleted: [String]; let files: Int }
 
@@ -34,11 +34,11 @@ struct Remote {
 
     private func existing(_ path: String) throws -> (path: String, entry: Adb.Entry) {
         let full = try full(path)
-        // 휴대폰의 이름이 자모가 나뉜 모양이면 받은 그대로도 찾아본다.
+        // 기기의 이름이 자모가 나뉜 모양이면 받은 그대로도 찾아본다.
         for candidate in [full, full.decomposedStringWithCanonicalMapping] {
             if let entry = try adb.stat(candidate) { return (candidate, entry) }
         }
-        throw Failure("휴대폰에 없습니다: \(path). ls로 상위 폴더를 확인하세요.")
+        throw Failure("기기에 없습니다: \(path). ls로 상위 폴더를 확인하세요.")
     }
 
     private func folder(_ path: String) throws -> String {
@@ -52,7 +52,7 @@ struct Remote {
 
     private func checkName(_ path: String) throws {
         try Access.check(path)
-        guard (try? Store.validName(name(path))) != nil else { throw Failure("휴대폰에 쓸 수 없는 이름입니다(\" * : < > ? \\ | 금지, 255바이트까지): \(name(path))") }
+        guard (try? Store.validName(name(path))) != nil else { throw Failure("기기에 쓸 수 없는 이름입니다(\" * : < > ? \\ | 금지, 255바이트까지): \(name(path))") }
     }
 
     private func checkNotRoot(_ path: String) throws {
@@ -79,7 +79,7 @@ struct Remote {
         let folder = try folder(target)
         for source in sources { try Access.check(folder + "/" + URL(fileURLWithPath: source).lastPathComponent) }
         if overwrite, approve != nil {
-            try askToReplace(try sources.flatMap { try replaced(URL(fileURLWithPath: $0), in: folder) }, where: "휴대폰")
+            try askToReplace(try sources.flatMap { try replaced(URL(fileURLWithPath: $0), in: folder) }, where: "기기")
         }
         var result = Tally()
         for source in sources { try push(URL(fileURLWithPath: source), into: folder, overwrite, &result) }
@@ -92,7 +92,7 @@ struct Remote {
         try approve?("AI가 \(place)의 파일 \(paths.count)개를 덮어쓰려고 합니다", "덮어쓰면 원래 내용은 되돌릴 수 없습니다.", "\(paths.count)개 덮어쓰기", paths)
     }
 
-    /// 넣으면 덮어쓰게 될 휴대폰의 파일
+    /// 넣으면 덮어쓰게 될 기기의 파일
     private func replaced(_ source: URL, in folder: String) throws -> [String] {
         let path = folder + "/" + source.lastPathComponent.precomposedStringWithCanonicalMapping
         guard Access.allows(path), let old = try adb.stat(path) else { return [] }
@@ -100,7 +100,7 @@ struct Remote {
         return try FileManager.default.contentsOfDirectory(atPath: source.path).flatMap { try replaced(source.appendingPathComponent($0), in: path) }
     }
 
-    /// 휴대폰에서 가져오면 덮어쓰게 될 맥의 파일
+    /// 기기에서 가져오면 덮어쓰게 될 맥의 파일
     private func replaced(_ path: String, _ entry: Adb.Entry, in folder: URL) throws -> [String] {
         let target = folder.appendingPathComponent(name(path).precomposedStringWithCanonicalMapping)
         guard FileManager.default.fileExists(atPath: target.path) else { return [] }
@@ -109,7 +109,7 @@ struct Remote {
     }
 
     /// 보내지 못해 맥에 남긴 파일 하나를 원래 자리에 넣는다. 같은 이름이 있으면 「이름 2」처럼 바꾸어 둘 다 남긴다.
-    func resend(_ file: URL, to relative: String, progress: @escaping (Transfer) -> Void) throws {
+    func resend(_ file: URL, to relative: String, progress: @escaping (Transfer) throws -> Void) throws {
         let folder = parent(try full(relative))
         try adb.shell("mkdir -p -- \"$1\"", [folder])
         let base = file.deletingPathExtension().lastPathComponent, dot = file.pathExtension.isEmpty ? "" : "." + file.pathExtension
@@ -123,7 +123,7 @@ struct Remote {
 
     private struct Tally {
         var bytes: UInt64 = 0, saved: [String] = [], skipped: [String] = []
-        var copied: Copied { Copied(files: saved.count, bytes: bytes, saved: Array(saved.prefix(50)), skipped: Array(skipped.prefix(50))) }
+        var copied: Copied { Copied(files: saved.count, bytes: bytes, saved: Array(saved.prefix(50)), skipped: Array(skipped.prefix(50)), skipped_count: skipped.count) }
     }
 
     private func push(_ source: URL, into folder: String, as name: String? = nil, _ overwrite: Bool, _ result: inout Tally) throws {
@@ -135,21 +135,21 @@ struct Remote {
         try checkName(path)
         let old = try adb.stat(path)
         if kind == S_IFDIR {
-            if let old, !old.isDirectory { throw Failure("같은 이름의 파일이 휴대폰에 있습니다: \(path)") }
+            if let old, !old.isDirectory { throw Failure("같은 이름의 파일이 기기에 있습니다: \(path)") }
             if old == nil { try adb.shell("mkdir -- \"$1\"", [path]) }
             for name in try FileManager.default.contentsOfDirectory(atPath: source.path).sorted() {
                 try push(source.appendingPathComponent(name), into: path, overwrite, &result)
             }
             return
         }
-        guard old == nil || overwrite else { throw Failure("같은 이름이 휴대폰에 이미 있습니다: \(path). 덮어쓰려면 overwrite를 지정하세요.") }
+        guard old == nil || overwrite else { throw Failure("같은 이름이 기기에 이미 있습니다: \(path). 덮어쓰려면 overwrite를 지정하세요.") }
         let file = try FileHandle(forReadingFrom: source)
         defer { try? file.close() }
         let size = UInt64(info.st_size)
         let part = "\(folder)/\(Store.ownPrefix)\(randomHex(8)).part"
         do {
             try adb.send(size: size, to: part, mtime: UInt32(clamping: info.st_mtimespec.tv_sec), read: { _, count in try file.read(upToCount: count) ?? Data() }, progress: reporter(path, size))
-            guard try adb.stat(part)?.size == size else { throw Failure("휴대폰에 도착한 크기가 다릅니다: \(path)") }
+            guard try adb.stat(part)?.size == size else { throw Failure("기기에 도착한 크기가 다릅니다: \(path)") }
             try adb.move(part, to: path, replacing: overwrite)
         } catch {
             _ = try? adb.shell("rm -f -- \"$1\"", [part])
@@ -190,7 +190,7 @@ struct Remote {
             size += UInt64(data.count)
             try report(size)
         }
-        guard size == entry.size else { throw Failure("받은 크기가 다릅니다. 받는 동안 휴대폰에서 바뀌었을 수 있습니다: \(path)") }
+        guard size == entry.size else { throw Failure("받은 크기가 다릅니다. 받는 동안 기기에서 바뀌었을 수 있습니다: \(path)") }
         try part.moveOut(to: target, mtime: Date(timeIntervalSince1970: TimeInterval(entry.mtime)), overwrite: overwrite)
         result.bytes += size
         result.saved.append(target.path)
@@ -241,7 +241,7 @@ struct Remote {
         return Changed(path: target)
     }
 
-    /// 휴대폰의 보관함으로 옮긴다. 확인 없이 부르면 무엇이 지워질지 알려 주고 멈춘다.
+    /// 기기의 보관함으로 옮긴다. 확인 없이 부르면 무엇이 지워질지 알려 주고 멈춘다.
     func delete(_ paths: [String], recursive: Bool, confirm: Bool) throws -> Deleted {
         let targets = try paths.map { try existing($0) }
         var files = 0
@@ -254,7 +254,7 @@ struct Remote {
         guard confirm else {
             throw Failure("지우지 않았습니다. 지우려면 confirm이 필요합니다. 대상: \(targets.map(\.path).joined(separator: ", ")) (파일 \(files)개)", code: 3)
         }
-        try approve?("AI가 파일 \(files)개를 삭제하려고 합니다", "휴대폰의 보관함으로 옮깁니다. 비우기 전까지 되돌릴 수 있습니다.", "\(files)개 삭제", targets.map(\.path))
+        try approve?("AI가 파일 \(files)개를 삭제하려고 합니다", "기기의 보관함으로 옮깁니다. 비우기 전까지 되돌릴 수 있습니다.", "\(files)개 삭제", targets.map(\.path))
         let trash = trash
         for (path, _) in targets { try trash.take(path, timeout: 300) }
         return Deleted(deleted: targets.map(\.path), files: files)
@@ -333,7 +333,7 @@ enum Command {
                 let target = rest.removeLast(), overwrite = options.has("--overwrite")
                 let result = try name == "push" ? use { try $0.push(rest, to: target, overwrite: overwrite) }
                                                 : use(changes: false) { try $0.pull(rest, to: target, overwrite: overwrite) }
-                show(result, "\(result.files)개 저장 (\(sizeText(result.bytes)))" + (result.skipped.isEmpty ? "" : ", 건너뜀: \(result.skipped.joined(separator: ", "))"))
+                show(result, "\(result.files)개 저장 (\(sizeText(result.bytes)))" + (result.skipped.isEmpty ? "" : ", 숨은 항목이나 바로 가기라 뺀 것 \(result.skipped_count)개: \(result.skipped.joined(separator: ", "))"))
             case "mkdir", "mv":
                 let result = try use { try name == "mkdir" ? $0.makeFolder(rest[0]) : $0.move(rest[0], to: rest[1]) }
                 show(result, result.path)
@@ -363,7 +363,7 @@ enum Command {
 
 extension Remote {
     static func devices(_ options: Options) throws -> [Device] {
-        try Adb.ensureServer(adbPath: findAdb(options["--adb"]))
+        try Adb.ensureServer(options["--adb"])
         return try Adb.devices(serial: options["--serial"]).map { Device(serial: $0.serial, state: $0.state) }
     }
 }

@@ -18,7 +18,7 @@ func draw(_ pixels: Int) -> Data {
     (lines.lineWidth, lines.lineCapStyle, lines.lineJoinStyle) = (38, .round, .round)
     lines.appendRoundedRect(NSRect(x: 220, y: 450, width: 290, height: 200), xRadius: 26, yRadius: 26) // 맥
     lines.move(to: NSPoint(x: 185, y: 375)); lines.line(to: NSPoint(x: 545, y: 375))
-    lines.appendRoundedRect(NSRect(x: 660, y: 330, width: 180, height: 360), xRadius: 42, yRadius: 42) // 휴대폰
+    lines.appendRoundedRect(NSRect(x: 660, y: 330, width: 180, height: 360), xRadius: 42, yRadius: 42) // 기기
     lines.move(to: NSPoint(x: 730, y: 395)); lines.line(to: NSPoint(x: 770, y: 395))
     lines.move(to: NSPoint(x: 545, y: 550)); lines.line(to: NSPoint(x: 625, y: 550)) // 잇는 선
     lines.stroke()

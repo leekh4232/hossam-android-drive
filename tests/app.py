@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
 """앱의 흐름 시험. 자동 연결, 보관함, AI 삭제 확인, 전송 중 끊김과 이어서 보내기, 꺼낸 뒤 다시 꽂기를 본다.
 
-사용법: python3 -I tests/app.py <기기 번호> <light|dark> [창 그림을 둘 폴더]
-먼저 build.sh로 앱을 만든다. 앱은 정한 기기와 시험 폴더에만 연결하고 Finder 창을 열지 않는다.
-창 그림은 우리 창 하나만 찍는다. 화면 기록 권한이 없으면 찍지 않는다.
+사용법: python3 -I tests/app.py <기기 번호> <light|dark>
+먼저 build.sh로 앱을 만든다. 앱은 정한 기기와 시험 폴더에만 연결하고 Finder 창을 열지 않는다. 창 그림은 window.py가 찍는다.
 """
 import glob, json, os, plistlib, signal, subprocess, sys, tempfile, time
 
 SERIAL, LOOK = sys.argv[1:3]
-SHOTS = os.path.abspath(sys.argv[3]) if len(sys.argv) > 3 else None
 HERE = os.path.dirname(os.path.abspath(__file__))
 HAFS = glob.glob(f"{HERE}/../dist/*.app/Contents/MacOS/hafs")[0]
 ADB = os.path.expanduser("~/Library/Android/sdk/platform-tools/adb")
@@ -45,16 +43,6 @@ def start(tab):
 def quit():
     app.send_signal(signal.SIGTERM); check("끝낼 때 꺼냄", app.wait(30) == 0 and not mounted())
 
-WINDOW = """import CoreGraphics
-let list = CGPreflightScreenCaptureAccess() ? CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as! [[String: Any]] : []
-for w in list where w[kCGWindowOwnerPID as String] as? Int == Int(CommandLine.arguments[1])! && (w[kCGWindowBounds as String] as! [String: Double])["Height"]! > 200 { print(w[kCGWindowNumber as String]!) }"""
-def shot(name):
-    if not SHOTS: return
-    time.sleep(0.9)
-    window = sh(f"{WORK}/window", str(app.pid)).stdout.split()
-    if window: sh("/usr/sbin/screencapture", "-x", "-o", f"-l{window[0]}", f"{SHOTS}/{name}-{LOOK}.png")
-    print("      창 그림:", f"{name}-{LOOK}.png" if window else "찍지 못함")
-
 PRESS = """import ApplicationServices
 import Foundation
 func value(_ e: AXUIElement, _ k: String) -> AnyObject? { var v: AnyObject?; AXUIElementCopyAttributeValue(e, k as CFString, &v); return v }
@@ -88,7 +76,6 @@ def device():
     sh("/bin/rm", "-r", f"{POINT}/녹음"); time.sleep(6); sh("/bin/rm", f"{POINT}/예시 안내문.pdf")
     check("지운 것이 보이지 않음", not sh("/bin/ls", POINT).stdout.strip())
     check("보관함에 두 묶음", wait(lambda: len(state()["trash"]) == 2), state()["trash"])
-    shot("device")
     check("알림을 한 번만 보임", press("알겠습니다") and wait(lambda: state()["settings"]["sawTrashNotice"]))
     folder = next(b for b in state()["trash"] if b["files"] == 3); hafs("restore", folder["id"])
     check("Finder로 지운 폴더 되돌림", sorted(os.listdir(f"{WORK}/녹음")) == sorted(sh("/bin/ls", f"{POINT}/녹음").stdout.split("\n")[:-1]), sh("/bin/ls", f"{POINT}/녹음").stdout)
@@ -99,12 +86,11 @@ def device():
 
 
 def ai():
-    start("설정"); shot("settings")
+    start("설정")
     hafs("push", f"{WORK}/녹음", "", "--overwrite")
     mcp = subprocess.Popen([HAFS, "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     def ask(): mcp.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "hafs_delete", "arguments": {"paths": ["녹음/예시 녹음 1월.m4a", "녹음/예시 녹음 2월.m4a"], "confirm": True}}}) + "\n"); mcp.stdin.flush()
     ask(); check("AI 삭제는 앱의 확인을 기다림", wait(lambda: len(state()["approvals"]) == 1) and "1월" in shell(f"ls {ROOT}/녹음"))
-    shot("approval")
     time.sleep(0.6)
     check("취소 단추는 지우지 않음", press("취소") and "허락하지" in mcp.stdout.readline() and "1월" in shell(f"ls {ROOT}/녹음"))
     ask(); wait(lambda: len(state()["approvals"]) == 1); time.sleep(0.6)
@@ -123,19 +109,18 @@ def transfer():
     sh("/bin/cp", file("예시 강의안 1강.pdf", os.urandom(12_000_000)), POINT); wait(lambda: state()["progress"]["finished"] == 1)
     sh("/bin/cp", path, POINT); sh("/bin/cp", file("예시 강의안 2강.pdf", os.urandom(15_000_000)), POINT)
     busy = lambda: any(i["state"] == "run" and i["done"] > 0 for i in state()["progress"]["items"])
-    check("전송 진행이 보임", wait(busy)); shot("transfer")
+    check("전송 진행이 보임", wait(busy));
     if not busy(): print("      전송이 먼저 끝나 다시 넣음"); sh("/bin/cp", path, f"{POINT}/예시 강의 녹화 2.mp4"); wait(busy)
     sh(ADB, "-s", SERIAL, "reconnect")
     check("끊기면 볼륨 정리", wait(lambda: any(a["text"] == "연결 끊김" for a in state()["activity"][:4]), 10))
     check("다시 붙으면 저절로 연결", wait(lambda: state()["phase"] == "connected", 30)); check("보내지 못한 파일을 알림", state()["unsent"] > 0, state()["unsent"])
-    shot("unsent")
     left = glob.glob(os.path.expanduser("~/hafs/unsent/*/*.mp4"))[0]; sh("/bin/cp", f"{WORK}/예시 강의안 1강.pdf", os.path.dirname(left))
     hafs("resend"); check("이어서 보내기", wait(lambda: state()["unsent"] == 0 and state()["progress"]["waiting"] == 0, 60), state().get("problem"))
     check("같은 이름은 둘 다 남김", "예시 강의안 1강 2.pdf" in shell(f"ls {ROOT}"), shell(f"ls {ROOT}"))
     check("이어 보낸 내용 크기", str(os.path.getsize(path)) in shell(f"stat -c %s {ROOT}/*.mp4"))
     sh("/bin/cp", path, f"{POINT}/취소.mp4"); wait(busy); hafs("cancel")
-    check("취소하면 맥에 남기고 휴대폰에서 치움", wait(lambda: state()["progress"]["waiting"] == 0) and state()["unsent"] == 1 and "취소" not in shell(f"ls -a {ROOT}"), state()["unsent"])
-    hafs("stop"); check("꺼냄", state()["phase"] == "ejected" and not mounted()); shot("ejected")
+    check("취소하면 맥에 남기고 기기에서 치움", wait(lambda: state()["progress"]["waiting"] == 0) and state()["unsent"] == 1 and "취소" not in shell(f"ls -a {ROOT}"), state()["unsent"])
+    hafs("stop"); check("꺼냄", state()["phase"] == "ejected" and not mounted())
     time.sleep(3); check("꺼낸 뒤 저절로 다시 연결하지 않음", state()["phase"] == "ejected")
     sh(ADB, "-s", SERIAL, "reconnect"); check("다시 꽂으면 연결", wait(lambda: state()["phase"] == "connected", 30), state().get("problem"))
     quit()
@@ -143,9 +128,7 @@ def transfer():
 
 if mounted() or hafs("status", "--json") and state()["phase"] != "waiting": sys.exit("이미 연결되어 있어 시험하지 않음")
 dog = subprocess.Popen([f"{HERE}/watchdog.sh", "240"], stdout=open("/tmp/hafs-watchdog.log", "a"), stderr=subprocess.STDOUT)
-if SHOTS: os.makedirs(SHOTS, exist_ok=True)
-for name, source in (("window", WINDOW), ("press", PRESS)):
-    open(f"{WORK}/{name}.swift", "w").write(source); sh("/usr/bin/swiftc", f"{WORK}/{name}.swift", "-o", f"{WORK}/{name}")
+open(f"{WORK}/press.swift", "w").write(PRESS); sh("/usr/bin/swiftc", f"{WORK}/press.swift", "-o", f"{WORK}/press")
 settings = os.path.expanduser("~/Library/Application Support/hafs/settings.json")
 if os.path.exists(settings): os.rename(settings, f"{WORK}/settings.json") # 처음 켠 모습부터 본다. 끝나면 되돌린다.
 try: device(); ai(); transfer()
@@ -153,7 +136,7 @@ finally:
     if app and app.poll() is None: app.terminate(); app.wait(30)
     if mounted(): hafs("stop", "--force")
     dog.terminate()
-    check("보낸 임시 파일이 휴대폰에 없음", not shell(f"find {ROOT} -name '.hafs-*.part'").strip())
+    check("보낸 임시 파일이 기기에 없음", not shell(f"find {ROOT} -name '.hafs-*.part'").strip())
     shell(f"[ -e {ROOT}/.hafs-test ] && rm -r {ROOT}")
     for left in glob.glob(os.path.expanduser(f"~/hafs/unsent/*-{SERIAL.replace('-', '')}")): sh("/bin/mv", left, WORK) # 취소 시험이 남긴 것
     if os.path.exists(f"{WORK}/settings.json"): os.replace(f"{WORK}/settings.json", settings)

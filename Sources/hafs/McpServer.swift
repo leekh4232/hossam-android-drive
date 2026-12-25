@@ -6,10 +6,10 @@ final class McpServer {
     private static let modern = "2026-07-28"
     private static let legacy = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
     private static let versionKey = "io.modelcontextprotocol/protocolVersion"
-    private static let info = ["name": "hafs", "title": "안드로이드 파일", "version": "0.1.0"]
+    private static let info = ["name": "hossam-android-drive", "title": appName, "version": appVersion]
     private static let instructions = """
-    USB로 연결한 안드로이드 휴대폰의 공유 저장소(/sdcard)를 다룬다. 경로는 DCIM/Camera처럼 /sdcard 기준이다. 시스템 파일과 앱 내부 파일(맨 위의 Android 폴더, 점으로 시작하는 이름)은 보이지 않고 다룰 수 없다. \
-    넣기와 가져오기가 성공으로 끝나면 저장까지 끝난 것이다. 지운 파일은 휴대폰의 보관함에 남아 hafs_restore로 되돌릴 수 있다. \
+    USB로 연결한 안드로이드 기기의 공유 저장소(/sdcard)를 다룬다. 경로는 DCIM/Camera처럼 /sdcard 기준이다. 시스템 파일과 앱 내부 파일(맨 위의 Android 폴더, 점으로 시작하는 이름)은 보이지 않고 다룰 수 없다. \
+    넣기와 가져오기가 성공으로 끝나면 저장까지 끝난 것이다. 지운 파일은 기기의 보관함에 남아 hafs_restore로 되돌릴 수 있다. \
     hafs_delete는 먼저 confirm 없이 불러 대상을 사용자에게 보여 주고, 사용자가 동의한 뒤에만 confirm: true로 다시 부른다. \
     삭제와 덮어쓰기는 앱 화면에서 사람이 한 번 더 확인하며, 그동안 도구의 답이 늦을 수 있다. 앱이 꺼져 있으면 실패한다.
     """
@@ -155,20 +155,20 @@ final class McpServer {
             ["type": "object", "properties": properties, "required": properties.keys.filter { !optional.contains($0) }.sorted()]
         }
         let text: [String: Any] = ["type": "string"], number: [String: Any] = ["type": "integer"], texts: [String: Any] = ["type": "array", "items": text]
-        let phonePath = "휴대폰 경로. /sdcard 기준(예: DCIM/Camera)이나 /sdcard로 시작하는 전체 경로"
-        let transfer = object(["files": number, "bytes": number, "saved": texts, "skipped": texts])
+        let phonePath = "기기 경로. /sdcard 기준(예: DCIM/Camera)이나 /sdcard로 시작하는 전체 경로"
+        let transfer = object(["files": number, "bytes": number, "saved": texts, "skipped": texts, "skipped_count": number])
         let changed = object(["path": text])
         struct Devices: Encodable { let devices: [Remote.Device] }
         struct Batches: Encodable { let batches: [Trash.Batch] }
-        struct Volume: Encodable { let connected: Bool; let status: String }
+        struct Volume: Encodable { let connected: Bool; let waiting, unsent: Int; let status: String }
 
         return [
-            Tool(name: "hafs_list_devices", title: "휴대폰 목록",
-                 description: "USB로 연결된 휴대폰의 번호와 상태를 돌려준다. state가 device면 쓸 수 있고, unauthorized면 사용자가 휴대폰 화면에서 USB 디버깅을 허용해야 한다.",
+            Tool(name: "hafs_list_devices", title: "기기 목록",
+                 description: "USB로 연결된 기기의 번호와 상태를 돌려준다. state가 device면 쓸 수 있고, unauthorized면 사용자가 기기 화면에서 USB 디버깅을 허용해야 한다.",
                  properties: [:], required: [], output: object(["devices": ["type": "array", "items": object(["serial": text, "state": text])]]),
                  readOnly: true, idempotent: true) { [options] _ in Devices(devices: try Remote.devices(options)) },
             Tool(name: "hafs_list_files", title: "폴더 보기",
-                 description: "휴대폰 폴더 하나의 파일과 폴더를 이름순으로 돌려준다. 하위 폴더 안은 보지 않는다. has_more가 true면 next_offset으로 이어서 부른다.",
+                 description: "기기 폴더 하나의 파일과 폴더를 이름순으로 돌려준다. 하위 폴더 안은 보지 않는다. has_more가 true면 next_offset으로 이어서 부른다.",
                  properties: ["path": string("\(phonePath). 없으면 맨 위 폴더"),
                               "limit": ["type": "integer", "minimum": 1, "maximum": 1000, "default": 100, "description": "한 번에 받을 개수"],
                               "offset": ["type": "integer", "minimum": 0, "default": 0, "description": "건너뛸 개수"]],
@@ -181,8 +181,8 @@ final class McpServer {
                 let limit = try arguments.number("limit", 100, 1...1000), offset = try arguments.number("offset", 0, 0...Int.max)
                 return try self.use("「\(path.isEmpty ? "맨 위" : path)」 폴더 보기", changes: false) { try $0.list(path, limit: limit, offset: offset) }
             },
-            Tool(name: "hafs_push", title: "휴대폰에 넣기",
-                 description: "맥의 파일이나 폴더를 휴대폰의 이미 있는 폴더 안에 넣는다. 성공으로 끝나면 휴대폰에 저장까지 끝난 것이다. 같은 이름이 있으면 overwrite가 없는 한 실패한다. 여러 개 중 하나가 실패하면 멈추며, 앞서 넣은 것은 남는다.",
+            Tool(name: "hafs_push", title: "기기에 넣기",
+                 description: "맥의 파일이나 폴더를 기기의 이미 있는 폴더 안에 넣는다. 성공으로 끝나면 기기에 저장까지 끝난 것이다. 같은 이름이 있으면 overwrite가 없는 한 실패한다. 여러 개 중 하나가 실패하면 멈추며, 앞서 넣은 것은 남는다. 폴더 안의 숨은 항목과 바로 가기는 빼고 skipped로 알려 준다. 뺀 것이 있으면 사용자에게 알린다.",
                  properties: ["mac_paths": strings("맥 파일이나 폴더의 전체 경로 (예: ~/Downloads/a.pdf)"), "phone_folder": string("\(phonePath). 이미 있는 폴더"),
                               "overwrite": flag("같은 이름의 파일을 덮어쓸지. 사용자가 동의했을 때만 true")],
                  required: ["mac_paths", "phone_folder"], output: transfer, destructive: true) { arguments in
@@ -190,7 +190,7 @@ final class McpServer {
                 return try self.use("\(paths.count)개를 「\(folder)」에 넣기") { try $0.push(paths, to: folder, overwrite: overwrite) }
             },
             Tool(name: "hafs_pull", title: "맥으로 가져오기",
-                 description: "휴대폰의 파일이나 폴더를 맥의 이미 있는 폴더 안으로 복사한다. 휴대폰의 원본은 그대로다. 같은 이름이 있으면 overwrite가 없는 한 실패한다.",
+                 description: "기기의 파일이나 폴더를 맥의 이미 있는 폴더 안으로 복사한다. 기기의 원본은 그대로다. 같은 이름이 있으면 overwrite가 없는 한 실패한다.",
                  properties: ["phone_paths": strings(phonePath), "mac_folder": string("받을 맥 폴더의 전체 경로 (예: ~/Downloads)"),
                               "overwrite": flag("맥의 같은 이름 파일을 덮어쓸지. 사용자가 동의했을 때만 true")],
                  required: ["phone_paths", "mac_folder"], output: transfer, destructive: true) { arguments in
@@ -198,20 +198,20 @@ final class McpServer {
                 return try self.use("\(paths.count)개를 맥으로 가져오기", changes: false) { try $0.pull(paths, to: folder, overwrite: overwrite) }
             },
             Tool(name: "hafs_make_folder", title: "새 폴더",
-                 description: "휴대폰에 폴더 하나를 만든다. 상위 폴더가 있어야 하고, 같은 이름이 있으면 실패한다.",
+                 description: "기기에 폴더 하나를 만든다. 상위 폴더가 있어야 하고, 같은 이름이 있으면 실패한다.",
                  properties: ["path": string(phonePath)], required: ["path"], output: changed) { arguments in
                 let path = try arguments.text("path")
                 return try self.use("새 폴더 「\(path)」") { try $0.makeFolder(path) }
             },
             Tool(name: "hafs_move", title: "이름 바꾸기와 옮기기",
-                 description: "휴대폰의 파일이나 폴더 이름을 바꾸거나 옮긴다. new_path가 이미 있는 폴더면 그 안으로 옮긴다. 같은 이름을 덮어쓰지 않고 실패한다.",
-                 properties: ["path": string(phonePath), "new_path": string("새 이름까지 적은 휴대폰 경로 (예: DCIM/새 이름.jpg)")],
+                 description: "기기의 파일이나 폴더 이름을 바꾸거나 옮긴다. new_path가 이미 있는 폴더면 그 안으로 옮긴다. 같은 이름을 덮어쓰지 않고 실패한다.",
+                 properties: ["path": string(phonePath), "new_path": string("새 이름까지 적은 기기 경로 (예: DCIM/새 이름.jpg)")],
                  required: ["path", "new_path"], output: changed) { arguments in
                 let path = try arguments.text("path"), target = try arguments.text("new_path")
                 return try self.use("「\(path)」을 「\(target)」으로 옮기기") { try $0.move(path, to: target) }
             },
             Tool(name: "hafs_delete", title: "삭제",
-                 description: "휴대폰의 파일이나 폴더를 보관함으로 옮긴다. hafs_restore로 되돌릴 수 있다. confirm 없이 부르면 지우지 않고 대상과 파일 수를 오류로 알려 준다. 그 내용을 사용자에게 보여 주고 동의를 받은 뒤에만 confirm: true로 부른다. 그러면 앱 화면에서 사람이 한 번 더 확인한다.",
+                 description: "기기의 파일이나 폴더를 보관함으로 옮긴다. hafs_restore로 되돌릴 수 있다. confirm 없이 부르면 지우지 않고 대상과 파일 수를 오류로 알려 준다. 그 내용을 사용자에게 보여 주고 동의를 받은 뒤에만 confirm: true로 부른다. 그러면 앱 화면에서 사람이 한 번 더 확인한다.",
                  properties: ["paths": strings(phonePath), "recursive": flag("폴더를 안의 파일까지 지울지"), "confirm": flag("사용자가 이 대상의 삭제에 동의했을 때만 true")],
                  required: ["paths"], output: object(["deleted": texts, "files": number]), destructive: true) { arguments in
                 let paths = try arguments.texts("paths"), recursive = try arguments.flag("recursive"), confirm = try arguments.flag("confirm")
@@ -230,10 +230,10 @@ final class McpServer {
                 return try self.use("지운 것 되돌리기") { try $0.trash.restore(id) }
             },
             Tool(name: "hafs_volume_status", title: "Finder 볼륨 상태",
-                 description: "Finder에 연결한 볼륨(~/hafs/Phone)이 켜져 있는지, Finder로 넣은 파일이 휴대폰에 모두 저장됐는지 알려 준다. 케이블을 뽑아도 되는지 볼 때 쓴다.",
-                 properties: [:], required: [], output: object(["connected": ["type": "boolean"], "status": text]), readOnly: true, idempotent: true) { _ in
-                let reply = Control.ask(Message(command: "status"), timeout: 5)
-                return Volume(connected: reply?.state?.isOpen == true, status: reply?.text ?? "앱이 꺼져 있습니다.")
+                 description: "Finder에 연결한 볼륨(~/hafs/Phone)이 켜져 있는지, Finder로 넣은 파일이 기기에 모두 저장됐는지 알려 준다. 케이블을 뽑아도 되는지 볼 때 쓴다. waiting은 보내는 중이거나 기다리는 파일 수, unsent는 보내지 못해 맥에 남은 파일 수다. unsent를 다시 보내는 일은 사용자가 앱의 「이어서 보내기」나 hafs resend로 한다.",
+                 properties: [:], required: [], output: object(["connected": ["type": "boolean"], "waiting": number, "unsent": number, "status": text]), readOnly: true, idempotent: true) { _ in
+                let (state, text) = Control.status()
+                return Volume(connected: state?.isOpen == true, waiting: state?.progress.waiting ?? 0, unsent: state?.unsent ?? 0, status: text)
             },
         ]
     }

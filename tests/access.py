@@ -42,7 +42,7 @@ def wait(condition, timeout=30):
         if condition(): return True
         time.sleep(0.2)
     return False
-def saved(): return wait(lambda: "모두 휴대폰에 저장됨" in hafs("status"))
+def saved(): return wait(lambda: "에 저장됨. 케이블을" in hafs("status"))
 def mounted(): return f" on {POINT} (nfs" in run("/sbin/mount")[1]
 
 
@@ -87,7 +87,7 @@ def commands():
             "MCP mkdir": lambda p: tool("hafs_make_folder", path=p), "MCP 꺼내기": lambda p: tool("hafs_move", path=p, new_path=f"{BASE}/꺼냄"), "MCP 넣기": lambda p: tool("hafs_move", path=f"{BASE}/a.txt", new_path=p),
             "MCP delete": lambda p: tool("hafs_delete", paths=[p], recursive=True, confirm=True)}
     for name, way in ways.items():
-        # 「/」와 「//」는 맨 위 폴더가 아니라 휴대폰 전체이므로 역시 거절해야 한다. MCP는 한 연결로 차례대로 묻는다.
+        # 「/」와 「//」는 맨 위 폴더가 아니라 기기 전체이므로 역시 거절해야 한다. MCP는 한 연결로 차례대로 묻는다.
         with ThreadPoolExecutor(1 if name.startswith("MCP") else 6) as pool: results = list(zip(BLOCKED, pool.map(way, BLOCKED)))
         bad = [(p, out[1]) for p, out in results if out[0] == 0 or "secret" in out[1].replace("secret.txt", "")]
         check(f"{name}: {len(BLOCKED)}가지 모두 거절", not bad, bad)
@@ -157,7 +157,7 @@ def nfs(source):
     found = {i for i in range(3000) if c.getattr(top[:16] + struct.pack(">Q", i))[0] == 0}
     check("번호를 바꾼 손잡이로 숨은 것을 못 봄", found <= allowed, found - allowed)
 
-    # 허용된 폴더의 손잡이를 받은 뒤, 휴대폰에서 그 자리를 막힌 곳으로 가는 바로 가기로 바꾼다.
+    # 허용된 폴더의 손잡이를 받은 뒤, 기기에서 그 자리를 막힌 곳으로 가는 바로 가기로 바꾼다.
     st, swap = c.lookup(base, "swap"); st, inner = c.lookup(swap, "s.txt")
     root(f"cd /data/media/0/{BASE} && mv swap swap2 && ln -s /storage/emulated/0/Android/media/hafs-guard swap")
     check("바꿔치기 확인", "swap -> " in root(f"ls -l /data/media/0/{BASE}"))

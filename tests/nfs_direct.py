@@ -33,7 +33,7 @@ def hafs(*args): return subprocess.run([HAFS, *args], capture_output=True, text=
 def saved(timeout=30):
     end = time.time() + timeout
     while time.time() < end:
-        if "모두 휴대폰에 저장됨" in hafs("status"): return True
+        if "에 저장됨. 케이블을" in hafs("status"): return True
         time.sleep(0.3)
     return False
 
@@ -72,9 +72,9 @@ try:
     for at in range(0, len(small), 65536): st |= c.write(f, at, small[at:at + 65536])
     check("쓰기와 COMMIT", st == 0 and c.commit(f) == 0)
     check("시각 바꾸기", c.setattr(f, mtime=1_600_000_000) == 0)
-    check("휴대폰 저장 완료 알림", saved())
-    check("휴대폰 내용 일치", shell(f"cat '{ROOT}/작은 파일.bin'") == small)
-    check("휴대폰 시각 일치", shell(f"stat -c %Y '{ROOT}/작은 파일.bin'").strip() == b"1600000000")
+    check("기기 저장 완료 알림", saved())
+    check("기기 내용 일치", shell(f"cat '{ROOT}/작은 파일.bin'") == small)
+    check("기기 시각 일치", shell(f"stat -c %Y '{ROOT}/작은 파일.bin'").strip() == b"1600000000")
     st, data, eof = c.readfile(f, 0, 1000); check("앞부분 읽기", data == small[:1000] and not eof)
     st, data, eof = c.readfile(f, 200_000, 65536); check("끝부분 읽기", data == small[200_000:] and eof)
     check("끝 너머 읽기", c.readfile(f, 300_000, 10)[1:] == (b"", 1))
@@ -85,8 +85,8 @@ try:
         check(f"특수 이름 만들기 {name[:20]!r}", ok, st or "")
     check("특수 이름 저장 완료", saved())
     got = [n for n in shell(f"cd {ROOT}; for f in * .[!.]*; do printf '%s\\0' \"$f\"; done").decode().split("\0") if n]
-    check("특수 이름이 휴대폰에 그대로 있음", set(names) <= set(got), set(names) - set(got) or "")
-    check("휴대폰이 받지 않는 문자 거절", all(c.create(root, f"a{x}b")[0] == INVAL for x in '"*:<>?\\|\n\t\x7f'))
+    check("특수 이름이 기기에 그대로 있음", set(names) <= set(got), set(names) - set(got) or "")
+    check("기기가 받지 않는 문자 거절", all(c.create(root, f"a{x}b")[0] == INVAL for x in '"*:<>?\\|\n\t\x7f'))
     check("이름 길이 제한", c.create(root, "가" * 86)[0] == NAMETOOLONG)
     check("경로 문자 거절", c.create(root, "a/b")[0] == INVAL and c.create(root, "..")[0] == INVAL)
 
@@ -102,7 +102,7 @@ try:
     check("맥 전용 파일 만들기", st == st2 == 0 and c.readfile(h, 0, 9)[1] == b"mac")
     check(".Trashes 거절", c.mkdir(root, ".Trashes") == INVAL)
     time.sleep(3)
-    check("맥 전용 파일이 휴대폰에 없음", not shell(f"ls -a {ROOT} | grep -E 'DS_Store|^[.]_'").strip())
+    check("맥 전용 파일이 기기에 없음", not shell(f"ls -a {ROOT} | grep -E 'DS_Store|^[.]_'").strip())
 
     check("새 폴더", c.mkdir(root, "폴더") == 0 and c.mkdir(root, "폴더") == EXIST)
     st, d = c.lookup(root, "폴더")
@@ -116,11 +116,11 @@ try:
     check("덮어쓰는 이름 바꾸기", c.rename(root, "한글.txt", d, "옮긴 파일.bin") == 0 and shell(f"cat '{ROOT}/새 폴더/옮긴 파일.bin'") == b"1")
 
     shell(f"printf 0123456789 > {ROOT}/edit.txt"); time.sleep(5.5)
-    st, h = c.lookup(root, "edit.txt"); check("휴대폰에서 만든 파일 보기", st == 0)
+    st, h = c.lookup(root, "edit.txt"); check("기기에서 만든 파일 보기", st == 0)
     check("일부 고치기", c.write(h, 3, b"XY", 2) == 0 and saved() and shell(f"cat {ROOT}/edit.txt") == b"012XY56789")
     check("크기 줄이기", c.setattr(h, size=4) == 0 and c.commit(h) == 0 and saved() and shell(f"cat {ROOT}/edit.txt") == b"012X")
     st, h = c.create(root, "race.txt"); shell(f"printf phone > {ROOT}/race.txt"); c.write(h, 0, b"mac", 2); time.sleep(5)
-    check("휴대폰에 생긴 같은 이름 보호", shell(f"cat {ROOT}/race.txt") == b"phone" and "race.txt" in hafs("status"))
+    check("기기에 생긴 같은 이름 보호", shell(f"cat {ROOT}/race.txt") == b"phone" and "race.txt" in hafs("status"))
     c.remove(root, "race.txt")
     check("파일 삭제", c.remove(root, "edit.txt") == 0 and b"edit" not in shell(f"ls {ROOT}"))
     check("없는 파일 삭제", c.remove(root, "edit.txt") == NOENT)
@@ -136,7 +136,7 @@ try:
     log.seek(0); check("서버 살아 있음", server.poll() is None)
     print(f"가장 느린 응답 {Client.slowest:.2f}초")
     out = hafs("stop"); check("정상 종료", "볼륨을 꺼냈습니다" in out and server.wait(10) == 0, "" if "꺼냈습니다" in out else out)
-    check("휴대폰에 임시 파일이 남지 않음", not shell(f"find {ROOT} -name '.hafs-*.part'").strip())
+    check("기기에 임시 파일이 남지 않음", not shell(f"find {ROOT} -name '.hafs-*.part'").strip())
 finally:
     if server.poll() is None: server.kill()
     shell(f"[ -e {ROOT}/.hafs-test ] && rm -r {ROOT}")

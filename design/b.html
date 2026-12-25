@@ -21,7 +21,7 @@ const PANELS = {
 start({
   id: 'b',
   name: '시안 B. 작은 창',
-  body: () => `<div class="finders">${finderDesk()}</div>${win('app-win', '휴대폰 연결', '', `<div class="device">${device()}</div>
+  body: () => `<div class="finders">${finderDesk()}</div>${win('app-win', 'Hossam Android Drive', '', `<div class="device">${device()}</div>
     <div class="seg tabs" role="group" aria-label="보기">${TABS.map(([id, label]) => `<button type="button" data-act="tab" data-arg="${id}" aria-pressed="${S.tab === id}">${label}${id === 'ai' && S.approval ? ' 1' : ''}</button>`).join('')}</div>
     <div class="panel">${PANELS[S.tab]()}</div>`)}`,
 });
