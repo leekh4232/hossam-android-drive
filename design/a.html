@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>시안 A. 메뉴 막대만</title>
+<link rel="stylesheet" href="shared.css">
+</head>
+<body>
+<div id="app"></div>
+<script src="shared.js"></script>
+<script>
+/* 우리 앱의 자리는 메뉴 막대 아이콘과 거기서 내려오는 작은 판 하나뿐이다. */
+const statusText = () => (S.approval ? '확인 필요' : S.job?.state === 'fail' ? '전송 중단' : running() ? '<span data-pct="*">' + percent() + '%</span>' : '');
+function popover() {
+  if (!S.popover) return '';
+  if (S.tab === 'settings') return `<aside class="popover" aria-label="설정"><div class="foot"><h2>설정</h2>${btn('tab', '돌아가기', { arg: 'device' })}</div>${settings()}</aside>`;
+  const middle = S.scene === 0 && S.step < 4 ? guide() : S.approval ? approval() : S.job ? transfers() : S.scene === 0 ? guide() : '';
+  const recent = S.scene > 0 || S.step === 4 ? `<hr><h2>최근 활동</h2>${activity(3)}` : '';
+  return `<aside class="popover" aria-label="휴대폰 상태"><div>${device()}</div>${middle ? '<div>' + middle + '</div>' : ''}${recent}
+    <div class="foot">${btn('tab', icon('gear') + '설정', { arg: 'settings' })}${ejectBtn()}</div></aside>`;
+}
+start({
+  id: 'a',
+  name: '시안 A. 메뉴 막대만',
+  extra: () => `<button type="button" class="extra ${S.job?.state === 'fail' || S.approval ? 'bad' : ''}" data-act="popover" data-arg="" aria-expanded="${S.popover}" aria-label="휴대폰 상태">${icon('phone')}${statusText()}</button>`,
+  body: () => `<div class="finders">${finderDesk()}</div>${popover()}`,
+});
+</script>
+</body>
+</html>

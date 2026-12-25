@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>시안 B. 작은 창</title>
+<link rel="stylesheet" href="shared.css">
+</head>
+<body>
+<div id="app"></div>
+<script src="shared.js"></script>
+<script>
+/* 기기, 전송, AI 활동을 한 창에 모은다. 연결 선은 어느 탭에서나 위에 남는다. */
+const TABS = [['device', '기기'], ['transfer', '전송'], ['ai', 'AI 활동'], ['settings', '설정']];
+const PANELS = {
+  device: () => (S.scene === 0 ? guide() : '') + (S.connected || S.ejected ? '<p>Finder 사이드바의 「위치」에서 ' + DEVICE + '을 여실 수 있습니다.</p><div class="actions">' + ejectBtn() + '</div>' : ''),
+  transfer: transfers,
+  ai: () => approval() + '<h2>AI와 내가 한 일</h2>' + activity(),
+  settings,
+};
+start({
+  id: 'b',
+  name: '시안 B. 작은 창',
+  body: () => `<div class="finders">${finderDesk()}</div>${win('app-win', '휴대폰 연결', '', `<div class="device">${device()}</div>
+    <div class="seg tabs" role="group" aria-label="보기">${TABS.map(([id, label]) => `<button type="button" data-act="tab" data-arg="${id}" aria-pressed="${S.tab === id}">${label}${id === 'ai' && S.approval ? ' 1' : ''}</button>`).join('')}</div>
+    <div class="panel">${PANELS[S.tab]()}</div>`)}`,
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>시안 C. 독립 앱</title>
+<link rel="stylesheet" href="shared.css">
+</head>
+<body>
+<div id="app"></div>
+<script src="shared.js"></script>
+<script>
+/* Finder에 넣지 못할 때의 대안. 맥과 휴대폰을 한 창에 나란히 놓는다. */
+const half = (id) => `<section class="half" aria-label="${id === 'mac' ? '맥' : '휴대폰'}"><header>${icon(id)}<strong>${esc(S.path[id].at(-1) || (id === 'mac' ? '예시 맥' : DEVICE))}</strong>${paneTools(id)}</header>${pane(id)}</section>`;
+function soloWindow() {
+  const connecting = S.scene === 0 && S.step < 4;
+  const right = connecting ? `<section class="half" aria-label="처음 연결"><div class="connect"><div>${guide()}</div>${phone()}</div></section>` : half('phone');
+  const ai = S.scene === 4 ? `<aside class="inspector"><h2>AI와 내가 한 일</h2>${activity()}</aside>` : '';
+  const drawer = connecting ? '' : `<div class="drawer"><div>${device()}</div><div>${S.approval ? approval() : transfers()}</div></div>`;
+  return win('solo-win', '휴대폰 파일', iconBtn('settings', 'gear', '설정'), `<div class="solo">${sidebar(true)}<div class="work"><div class="panes ${ai ? 'with-ai' : ''}">${half('mac')}${right}${ai}</div>${drawer}</div></div>`);
+}
+start({
+  id: 'c',
+  name: '시안 C. 독립 앱',
+  menubar: '휴대폰 파일',
+  body: () => (S.scene === 4 ? aiWindow() : '') + soloWindow(),
+});
+</script>
+</body>
+</html>
