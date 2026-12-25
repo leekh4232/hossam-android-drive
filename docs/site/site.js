@@ -9,6 +9,10 @@ replay.addEventListener("click", () => {
   void stage.offsetWidth; // 화면을 다시 계산하게 해야 애니메이션이 처음부터 돈다
   stage.classList.add("play");
 });
+// 끝나면 고정된 그림으로 둔다. 남겨 두면 창 너비가 바뀔 때 케이블만 다시 움직일 수 있다
+stage.addEventListener("animationend", (event) => {
+  if (event.animationName === "arrive") stage.classList.remove("play");
+});
 
 const cut = document.getElementById("cut");
 const text = document.getElementById("job-text");
