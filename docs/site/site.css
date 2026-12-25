@@ -112,9 +112,9 @@ pre { padding: 18px 22px; border-radius: 12px; background: var(--surface); line-
 .text > h3 { margin-top: 36px; }
 .text > h3 + p { margin-top: 8px; }
 .text > p, .text > ul { max-width: 34em; }
-.text ul, .after ul, .measured ul { padding-left: 1.2em; }
+.text > ul, .after ul, .measured ul { padding-left: 1.2em; }
 .text li::marker, .after li::marker, .measured li::marker { color: var(--ink-2); }
-.text li + li, .after li + li, .measured li + li { margin-top: 6px; }
+.text > ul > li + li, .after li + li, .measured li + li { margin-top: 6px; }
 
 /* 머리 */
 .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-block: 18px; }
@@ -272,7 +272,6 @@ pre { padding: 18px 22px; border-radius: 12px; background: var(--surface); line-
 .paths h3 { color: var(--ink-2); font-size: 1rem; font-weight: 600; }
 .paths ul { margin-top: 12px; list-style: none; font-size: clamp(1.125rem, 2vw, 1.5rem); font-weight: 600; line-height: 1.65; letter-spacing: -0.01em; }
 .paths-off ul { color: var(--ink-2); font-weight: 400; }
-.paths > p { grid-column: 1 / -1; color: var(--ink-2); }
 @media (min-width: 900px) { .hidden-files { grid-template-columns: 5fr 6fr; } }
 
 /* AI */
