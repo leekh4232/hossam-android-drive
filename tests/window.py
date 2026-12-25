@@ -24,6 +24,7 @@ APP = f"{WORK}/{NAME}.app"; HAFS = f"{APP}/Contents/MacOS/hafs"; TEST_ID = "io.g
 REGULAR, ACCESSORY = "0", "1" # Dock에 보임, 보이지 않음
 passed = failed = 0
 pid = None
+SILENT = {"phase": "응답 없음", "approvals": [], "trash": [], "activity": [], "unsent": -1, "resending": False, "progress": {"waiting": -1, "finished": 0, "fraction": 0, "items": []}}
 
 TOOL = """import AppKit
 let a = CommandLine.arguments, pid = pid_t(a[2])!
@@ -51,6 +52,14 @@ case "menu":
         items.forEach { print(names($0).first ?? "", value($0, kAXEnabledAttribute) as? Bool == true ? "" : "(끔)") }
         all(icon).first { role($0) == "AXMenu" }.map { _ = AXUIElementPerformAction($0, kAXCancelAction as CFString) }
     }
+case "front": // 앱을 맨 앞으로 가져오고, 그 전에 앞에 있던 앱의 번호와 결과를 알린다. 다른 창은 그대로 둔다.
+    func front() -> pid_t { RunLoop.main.run(until: Date().addingTimeInterval(0.1)); return NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0 }
+    let before = front()
+    for _ in 0..<20 where front() != pid {
+        AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+        NSRunningApplication(processIdentifier: pid)?.activate()
+    }
+    print(before, front() == pid ? "앞" : "뒤")
 case "dock": print(NSRunningApplication(processIdentifier: pid)?.activationPolicy.rawValue ?? -1)
 case "window":
     for w in CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as! [[String: Any]]
@@ -75,12 +84,17 @@ def check(name, good, detail=""):
     print(("통과  " if good else "실패  ") + name + (f"  {detail}" if not good else ""), flush=True)
 
 def sh(*args, timeout=60):
-    try: return subprocess.run(args, capture_output=True, text=True, timeout=timeout, env=ENV).stdout
+    try: return subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=timeout, env=ENV).stdout
     except subprocess.TimeoutExpired: return "시간 초과"
 def shell(command): return sh(ADB, "-s", SERIAL, "shell", command)
 def hafs(*args): # 앱이 죽어 있으면 직접 연결하므로, 파일을 다루는 명령에는 늘 --serial을 붙인다.
     return sh(HAFS, *args, timeout=120)
-def state(): return json.loads(hafs("status", "--json"))
+def state():
+    try: return json.loads(hafs("status", "--json"))
+    except ValueError: return SILENT # 답이 늦어도 시험이 중간에 멈추지 않게 한다.
+def ended(process, timeout=30):
+    try: return process.wait(timeout) == 0
+    except subprocess.TimeoutExpired: return False
 def ui(command, *args): return sh(f"{WORK}/tool", command, str(pid), *args).strip()
 def press(name): return wait(lambda: ui("press", name) == "누름", 5)
 def mounted(): return f" on {POINT} (nfs" in sh("/sbin/mount")
@@ -109,9 +123,14 @@ def prepare(**settings):
 def shot(name, look):
     if not SHOTS: return
     time.sleep(0.9)
+    before, taken = ui("front").partition(" ")[0], False # 선택된 창이라야 신호등 단추에 색이 있다.
     window = ui("window").split()
-    if window: sh("/usr/sbin/screencapture", "-x", "-o", f"-l{window[0]}", f"{SHOTS}/{name}-{look}.png")
-    check(f"창 그림 {name}-{look}", window)
+    for _ in range(3): # 찍는 사이에 다른 앱이 앞으로 오면 다시 찍는다.
+        if not window or taken: break
+        time.sleep(0.4); sh("/usr/sbin/screencapture", "-x", "-o", f"-l{window[0]}", f"{SHOTS}/{name}-{look}.png")
+        taken = ui("front") == f"{pid} 앞"
+    if before not in ("", "0", str(pid)): sh(f"{WORK}/tool", "front", before) # 쓰던 앱을 다시 앞에 둔다.
+    check(f"창 그림 {name}-{look}", taken)
 
 class Mcp:
     def __init__(self): self.process = subprocess.Popen([HAFS, "mcp", "--serial", SERIAL], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=ENV)
@@ -168,7 +187,7 @@ def screens(look):
     if look == "light":
         now, text = same_status("모두 저장", mcp); check("기기 이름으로 알림", f"모두 {DEVICE}에 저장됨" in text, text)
     mcp.process.terminate(); hafs("stop"); check("꺼냄", state()["phase"] == "ejected" and not mounted()); press("기기"); shot("ejected", look)
-    process.send_signal(signal.SIGTERM); check("끝남", process.wait(30) == 0)
+    process.send_signal(signal.SIGTERM); check("끝남", ended(process))
     shell("rm -r /sdcard/Download/* /sdcard/.hafs-trash")
 
 
@@ -239,8 +258,9 @@ def pick(source, tab="기기"):
 def put(source): return pick(source) and press("Download") and wait(lambda: "> Download" in ui("texts") and "읽는 중" not in ui("texts"), 5) and press("여기에 넣기")
 
 
-def folder(look):
+def folder(look, only_shots=False):
     global pid
+    def finish(): process.send_signal(signal.SIGTERM); check("끝남", ended(process)); shell(f"rm -r {device}/* /sdcard/.hafs-trash")
     prepare(sawTrashNotice=True, sawGuide=True, sawCloseNotice=True)
     process = subprocess.Popen([HAFS, "app", "--serial", SERIAL, "--adb", "/none", "--appearance", look], stderr=open("/tmp/hafs-window.log", "a"), env=ENV); pid = process.pid
     check(f"연결({look})", wait(lambda: state()["phase"] == "connected"), state().get("problem"))
@@ -258,6 +278,7 @@ def folder(look):
         wait(lambda: state()["progress"]["waiting"] == 0 and "안내문" in shell(f"ls {device}"))
     sh("/bin/rm", "-r", f"{target}/녹음"); time.sleep(6); sh("/bin/rm", f"{target}/예시 안내문.pdf"); wait(lambda: len(state()["trash"]) == 2); press("기기"); shot("device", look)
     check("맥의 폴더 고르기", pick(source)); wait(lambda: "Download" in ui("texts"), 5); shot("folder", look); press("취소")
+    if only_shots: finish(); return
     big = [f"{WORK}/예시 큰 {kind}" for kind in ("취소", "끊김", "꺼내기", "종료")]
     for path in big:
         if os.path.exists(path): continue # 앞선 판에서 만든 것
@@ -265,7 +286,9 @@ def folder(look):
         for number in range(1, 7): sh("/bin/cp", "-c", f"{WORK}/예시 강의 녹화.mp4", f"{path}/예시 녹화 {number}.mp4")
     size = os.path.getsize(f"{WORK}/예시 강의 녹화.mp4")
     def whole(path): return shell(f"stat -c %s '{device}/{os.path.basename(path)}'/*.mp4").split() == [str(size)] * 6
-    def left_parts(): return shell(f"find /sdcard -name '.hafs-*.part'").strip()
+    def left_parts(): # 끊긴 동안의 빈 답을 「없음」으로 보지 않는다.
+        found = shell("find /sdcard -name '.hafs-*.part'; echo 끝").split()
+        return found[:-1] if found[-1:] == ["끝"] else "답 없음"
     def same(path): return len(os.listdir(path)) == 6 and all(os.path.getsize(f"{path}/{n}") == size for n in os.listdir(path))
 
     if look == "dark": # 종료 때의 확인과 Finder로 넣은 전송의 꺼내기
@@ -280,11 +303,11 @@ def folder(look):
         shell(f"rm '{device}/예시 긴 녹화.mp4'"); press("기기"); press("다시 연결"); wait(lambda: state()["phase"] == "connected")
         check("큰 폴더 넣기 시작", put(big[3]) and wait(busy)); ui("menu", "종료")
         check("전송 중 종료는 먼저 물음", wait(lambda: ui("press", "마치고 끝내기") == "누름", 5) and process.poll() is None)
-        check("마치고 끝남", process.wait(90) == 0 and whole(big[3]) and same(big[3]) and not mounted())
+        check("마치고 끝남", ended(process, 90) and whole(big[3]) and same(big[3]) and not mounted())
         shell(f"rm -r {device}/* /sdcard/.hafs-trash"); return
 
     check("폴더 넣기", put(source) and wait(lambda: result())); now = result()
-    check("뺀 개수를 알림", not now["failed"] and "파일 2개" in now["text"] and "2개는 뺐습니다" in now["text"] and now["title"] in ui("texts") and now["title"] in hafs("status"), now)
+    check("뺀 개수를 알림", now.get("failed") is False and "파일 2개" in now["text"] and "2개는 뺐습니다" in now["text"] and wait(lambda: now["title"] in ui("texts"), 5) and now["title"] in hafs("status"), now)
     there = f"{device}/예시 수업자료"
     check("숨은 항목만 빠짐", shell(f"cd '{there}'; find . -type f | sort").split("\n")[:-1] == ["./1강/예시 강의안.txt", "./안내.txt"], shell(f"find '{there}'"))
     open(f"{source}/안내.txt", "w").write("고침"); before = tree(source)
@@ -298,17 +321,16 @@ def folder(look):
     shell(f"rm -r '{device}/{os.path.basename(big[0])}'")
     put(big[1]); wait(busy); sh(ADB, "-s", SERIAL, "reconnect")
     check("끊기면 알리고 원본 유지", wait(lambda: result().get("failed"), 15) and same(big[1]), result()); print("      끊김 알림:", result().get("text"))
-    check("다시 연결되면 임시 파일 정리", wait(lambda: state()["phase"] == "connected", 30) and wait(lambda: not left_parts(), 10), left_parts())
+    check("다시 연결되면 임시 파일 정리", wait(lambda: state()["phase"] == "connected", 30) and wait(lambda: not left_parts(), 30), left_parts())
     shell(f"rm -r '{device}/{os.path.basename(big[1])}'")
     check("다시 넣기 시작", put(big[2]) and wait(busy)); ui("close"); ui("menu", "꺼내기")
     check("폴더를 넣는 중 꺼내기도 먼저 물음", wait(lambda: "그때까지 케이블을 뽑지 마세요" in ui("texts"), 5) and state()["progress"]["waiting"] > 0 and state()["phase"] == "connected", state()["phase"])
     press("마친 뒤 꺼내기"); check("폴더를 다 넣은 뒤 꺼냄", wait(lambda: state()["phase"] == "ejected", 90) and whole(big[2]) and same(big[2]) and not mounted() and result().get("failed") is False, (state()["phase"], result()))
-    process.send_signal(signal.SIGTERM); check("끝남", process.wait(30) == 0)
-    shell(f"rm -r {device}/* /sdcard/.hafs-trash")
+    finish()
 
 
 if mounted() or os.path.exists(f"{SUPPORT}/control.sock"): sys.exit("이미 연결되어 있어 시험하지 않음")
-dog = subprocess.Popen([f"{HERE}/watchdog.sh", "420"], stdout=open("/tmp/hafs-watchdog.log", "a"), stderr=subprocess.STDOUT, env={**ENV, "HOME": HOME})
+dog = subprocess.Popen([f"{HERE}/watchdog.sh", "900"], stdout=open("/tmp/hafs-watchdog.log", "a"), stderr=subprocess.STDOUT, env={**ENV, "HOME": HOME})
 if SHOTS: os.makedirs(SHOTS, exist_ok=True)
 sh("/usr/bin/ditto", BUILT, APP); sh("/usr/bin/plutil", "-replace", "CFBundleIdentifier", "-string", TEST_ID, f"{APP}/Contents/Info.plist")
 if subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", APP], capture_output=True).returncode: sys.exit("시험용 앱을 만들지 못함")
@@ -323,6 +345,7 @@ try:
     if "tray" in PARTS: tray()
     if "folder" in PARTS: folder("dark")
     if "folder" in PARTS or "folder-light" in PARTS: folder("light")
+    if "folder-light" in PARTS: folder("dark", only_shots=True) # 그림은 밝은 판과 어두운 판이 짝을 이룬다.
 finally:
     if pid and running(): os.kill(pid, signal.SIGTERM); wait(lambda: not running(), 30)
     if mounted(): hafs("stop", "--force")
