@@ -6,15 +6,20 @@ import SwiftUI
 final class AppModel: ObservableObject {
     enum Tab: String, CaseIterable { case device = "기기", transfer = "전송", ai = "AI 활동", settings = "설정" }
     enum Question { case eject, emptyTrash }
+    /// 「폴더 넣기」에서 맥의 폴더를 고른 뒤, 기기의 넣을 자리를 정하는 동안
+    struct Placing { let source: URL; var path = ""; var folders: [String]?; var error: String? }
 
     let hub: Hub
     @Published var now = Snapshot()
     @Published var tab = Tab.device
     @Published var question: Question?
+    @Published var placing: Placing?
     @Published var showGuide = false
     @Published var showTrash = false
     @Published var loginError: String?
     private var timer: Timer?
+    private var chooser: NSOpenPanel?
+    weak var window: NSWindow?
     /// 사람이 봐야 할 일이 생기면 부른다. 창이 닫혀 있어도 앞으로 나와야 한다.
     var onAttention: () -> Void = {}
 
@@ -36,6 +41,7 @@ final class AppModel: ObservableObject {
         guard next != now else { return }
         let asked = next.approvals.count > now.approvals.count
         now = next
+        if !next.isOpen { closeChooser() }
         if asked { tab = .ai; onAttention() }
     }
 
@@ -44,7 +50,54 @@ final class AppModel: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async { [self] in body(hub); refresh() }
     }
 
+    // MARK: 폴더 넣기
+
+    /// 맥의 폴더를 고른다. 사용자가 이 창에서 고른 폴더는 macOS가 접근을 허용한다.
+    func chooseFolder() {
+        guard let window, chooser == nil, placing == nil else { return }
+        let panel = NSOpenPanel()
+        (panel.canChooseFiles, panel.canChooseDirectories) = (false, true)
+        (panel.prompt, panel.message) = ("고르기", "기기에 복사해 넣을 폴더를 고르세요. 숨은 항목은 빼고 넣으며, 원본은 그대로 둡니다.")
+        chooser = panel
+        panel.beginSheetModal(for: window) { [self] response in
+            chooser = nil
+            guard response == .OK, let source = panel.url else { return }
+            tab = .device
+            act { $0.clearRefused(); $0.clearFolder() }
+            placing = Placing(source: source)
+            if Mounter.holds(source) { placing?.error = "이미 기기 안에 있는 폴더입니다. Finder에서 옮겨 주세요." } else { browse("") }
+        }
+    }
+
+    /// 꺼내거나 끊겨 더 고를 수 없을 때 닫는다. 고르는 창이 떠 있으면 꺼내기를 묻는 창이 뜨지 못한다.
+    func closeChooser() {
+        chooser?.cancel(nil)
+        if placing != nil { placing = nil }
+    }
+
+    func browse(_ path: String) {
+        placing = placing.map { Placing(source: $0.source, path: path) }
+        act { hub in
+            let found = Result { try hub.folders(in: path) }
+            DispatchQueue.main.async { [self] in
+                guard placing?.path == path else { return }
+                switch found {
+                case .success(let folders): placing?.folders = folders
+                case .failure(let error): placing?.error = "\(error)"
+                }
+            }
+        }
+    }
+
+    func place() {
+        guard let placing else { return }
+        self.placing = nil
+        tab = .transfer
+        act { $0.pushFolder(placing.source, to: placing.path) }
+    }
+
     func eject() {
+        closeChooser()
         if now.isBusy { question = .eject } else { ejectNow() }
     }
 
@@ -115,6 +168,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         window.title = appName
         window.isReleasedWhenClosed = false
         window.delegate = self
+        model.window = window
         window.contentView = NSHostingView(rootView: MainView(model: model))
         window.contentMinSize = NSSize(width: 380, height: 460)
         window.contentMaxSize = NSSize(width: 380, height: 1000)
@@ -185,6 +239,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// 창을 닫아도 볼륨은 남는다. 끝낼 때는 남은 전송을 마치고 꺼낸다.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard model.now.isOpen else { return .terminateNow }
+        model.closeChooser()
         if model.now.isBusy {
             NSApp.activate(ignoringOtherApps: true) // 메뉴 막대에서 끝내면 다른 앱 뒤에 가려질 수 있다.
             let alert = NSAlert()
@@ -219,6 +274,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         var items = now.isOpen ? [item(now.name, nil)] : []
         items.append(item(now.caption, nil))
         if now.unsent > 0 { items.append(item("보내지 못한 파일 \(now.unsent)개", nil)) }
+        if now.folder?.failed == true { items.append(item("폴더를 다 넣지 못함", nil)) }
         items += [
             .separator(),
             item("Finder에서 열기", #selector(openFinder), enabled: now.isOpen),
