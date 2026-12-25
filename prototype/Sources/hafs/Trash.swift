@@ -24,11 +24,6 @@ final class Trash {
 
     init(adb: Adb, root: String) { self.adb = adb; self.root = root }
 
-    /// 앱 전용 폴더는 따로 붙은 저장소라 옮기면 전체 복사가 된다. 이 안의 파일은 보관하지 않는다.
-    func keeps(_ path: String) -> Bool {
-        !["data", "obb"].contains { (path + "/").hasPrefix("/sdcard/Android/\($0)/") }
-    }
-
     private func place(for path: String) -> String {
         let relative = String(path.dropFirst(root.count + 1))
         return lock.sync {
@@ -42,22 +37,29 @@ final class Trash {
         }
     }
 
-    func take(_ path: String, timeout: Int = 15) throws {
-        let from = Adb.quote(path)
-        guard keeps(path) else {
-            try adb.shell("rm -rf -- \(from)", timeout: timeout)
-            return
-        }
-        let target = place(for: path)
-        let to = Adb.quote(target), parent = Adb.quote(String(target.prefix(upTo: target.lastIndex(of: "/")!)))
-        try adb.shell("mv -- \(from) \(to) 2>/dev/null || { mkdir -p -- \(parent) && touch -- \(Adb.quote(folder + "/.nomedia")) && mv -- \(from) \(to); }", timeout: timeout)
+    /// 폴더는 숨은 항목까지 통째로 옮긴다. `original`은 되돌릴 때 쓸 자리가 지금 경로와 다를 때 준다.
+    func take(_ path: String, original: String? = nil, timeout: Int = 15) throws {
+        try adb.shell("""
+        mv -- "$1" "$2" 2>/dev/null || { mkdir -p -- "${2%/*}" && touch -- "$3"/.nomedia && mv -- "$1" "$2"; }
+        """, [path, place(for: original ?? path), folder], timeout: timeout)
         lock.sync { count += 1 }
     }
 
-    /// Finder는 폴더 안을 먼저 지우고 빈 폴더를 지운다. 빈 폴더도 되돌릴 수 있게 자리를 남긴다.
-    func rememberFolder(_ path: String) {
-        guard keeps(path) else { return }
-        _ = try? adb.shell("mkdir -p -- \(Adb.quote(place(for: path)))")
+    /// Finder는 폴더 안을 먼저 지우고 폴더를 지운다. 되돌릴 수 있게 빈 폴더의 자리를 남기고,
+    /// Finder가 모르는 숨은 항목이 남아 있으면 그 자리로 함께 옮긴다. 보이는 파일이 있으면 지우지 않는다.
+    func takeEmptied(_ path: String) throws {
+        try adb.shell("""
+        rm -f -- "$1"/\(Store.ownPrefix)*.part
+        mkdir -p -- "$2" && touch -- "$3"/.nomedia || exit 1
+        rmdir -- "$1" 2>/dev/null && exit 0
+        for item in "$1"/*; do
+            [[ -L $item || ( ! -f $item && ! -d $item ) ]] || { echo '폴더가 비어 있지 않음' >&2; exit 1; }
+        done
+        for item in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+            [[ ! -e $item && ! -L $item ]] || mv -- "$item" "$2"/ || exit 1
+        done
+        rmdir -- "$1"
+        """, [path, place(for: path), folder])
     }
 
     /// 지우기가 잠잠해졌을 때 한 번, 그동안 보관한 수를 준다.
@@ -70,7 +72,7 @@ final class Trash {
     }
 
     func list() throws -> [Batch] {
-        let text = try adb.shell("cd \(Adb.quote(folder)) 2>/dev/null || exit 0; ls; echo; find . -type f ! -name .nomedia -exec stat -c '%s %n' {} +", timeout: 60)
+        let text = try adb.shell("cd \"$1\" 2>/dev/null || exit 0; ls; echo; find . -type f ! -path ./.nomedia -exec stat -c '%s %n' {} +", [folder], timeout: 60)
         let parts = text.components(separatedBy: "\n")
         let ids = parts.prefix { !$0.isEmpty }
         var files: [String: [(path: [Substring], size: UInt64)]] = [:]
@@ -87,7 +89,9 @@ final class Trash {
     }
 
     private static func title(_ paths: [[Substring]]) -> String {
-        guard let first = paths.first else { return "빈 폴더" }
+        guard !paths.isEmpty else { return "빈 폴더" }
+        let paths = paths.filter { !$0.contains { $0.hasPrefix(".") } }
+        guard let first = paths.first else { return "숨은 항목만 든 폴더" }
         if paths.count == 1 { return String(first.last ?? "") }
         var common = first.dropLast()
         for path in paths { while !path.starts(with: common) { common = common.dropLast() } }
@@ -96,34 +100,36 @@ final class Trash {
 
     private func path(_ id: String) throws -> String {
         guard !id.isEmpty, id.allSatisfy({ $0.isASCII && ($0.isHexDigit || $0 == "-") }), try adb.stat("\(folder)/\(id)") != nil else { throw Failure("보관함에 없는 묶음입니다: \(id)") }
-        return Adb.quote("\(folder)/\(id)")
+        return "\(folder)/\(id)"
     }
 
-    /// 원래 자리로 옮긴다. 그 자리에 같은 이름이 있으면 덮어쓰지 않고 보관함에 남긴다.
+    /// 원래 자리로 옮긴다. 그 자리에 같은 이름이 있거나 맨 위의 시스템 항목이 되는 것은 보관함에 남긴다.
     func restore(_ id: String) throws -> Restored {
         let batch = try path(id)
+        let names = try adb.list(batch).map(\.name)
+        let allowed = names.filter { Access.allows("\(root)/\($0)") }
         let text = try adb.shell("""
-        cd \(batch) || exit 1
-        root=\(Adb.quote(root))
+        cd "$1" || exit 1
+        root=$2
         back() {
-            local item name
-            for item in "$1"* "$1".[!.]*; do
+            local item
+            for item in "$@"; do
                 [ -e "$item" ] || continue
-                if [ ! -e "$root/$item" ]; then mv -- "./$item" "$root/$item" || echo "$item"
-                elif [ -d "$item" ] && [ -d "$root/$item" ]; then back "$item/"
+                if [[ ! -e $root/$item && ! -L $root/$item ]]; then mv -- "./$item" "$root/$item" || echo "$item"
+                elif [[ -d $item && ! -L $item && -d $root/$item && ! -L $root/$item ]]; then back "$item"/* "$item"/.[!.]* "$item"/..?*
                 else echo "$item"; fi
             done
         }
-        back ''
-        cd /; find \(batch) -depth -type d -exec rmdir {} + 2>/dev/null
+        back \(allowed.map(Adb.quote).joined(separator: " "))
+        cd /; find "$1" -depth -type d -exec rmdir {} + 2>/dev/null
         exit 0
-        """, timeout: 300)
-        let kept = text.split(separator: "\n").map(String.init)
+        """, [batch, root], timeout: 300)
+        let kept = names.filter { !allowed.contains($0) } + text.split(separator: "\n").map(String.init)
         return Restored(restored: kept.isEmpty, kept: kept)
     }
 
     /// 되돌릴 수 없게 지운다. `id`가 없으면 전부.
     func empty(_ id: String?) throws {
-        try adb.shell("rm -rf -- \(id.map(path) ?? Adb.quote(folder))", timeout: 300)
+        try adb.shell("rm -rf -- \"$1\"", [id.map(path) ?? folder], timeout: 300)
     }
 }

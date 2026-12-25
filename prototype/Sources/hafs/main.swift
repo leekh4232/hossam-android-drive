@@ -5,7 +5,7 @@ let usage = """
 앱이 켜져 있으면 아래 명령은 앱의 연결을 함께 쓴다.
 
   hafs start --test-folder <이름>   /sdcard 바로 아래 시험 폴더 하나만 연결 (없으면 새로 만듦)
-  hafs start --all                  /sdcard 전체 연결
+  hafs start --all                  /sdcard의 사진, 다운로드 등 전체 연결
   hafs status [--json]              휴대폰에 저장이 끝났는지 보기
   hafs cancel                       전송 취소. 보내지 못한 파일은 맥에 남김
   hafs resend                       맥에 남긴 파일을 다시 보내기
@@ -20,6 +20,7 @@ let usage = """
                                     --appearance light|dark, --tab 기기|전송|"AI 활동"|설정, --test-answer yes|no(에뮬레이터만)를 더할 수 있음
 
 연결하지 않고 바로 쓰는 명령 (경로는 /sdcard 기준, --json으로 기계가 읽는 출력)
+시스템 파일과 앱 내부 파일(맨 위의 Android 폴더, 점으로 시작하는 이름)은 보이지 않고 다룰 수 없음
 
   hafs devices                      연결된 휴대폰 목록
   hafs ls [폴더] [--limit N] [--offset N]
@@ -96,10 +97,11 @@ func openTestFolder(_ name: String, _ adb: Adb) throws -> String {
     guard (1...64).contains(name.count), name.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }) else {
         throw Failure("시험 폴더 이름에는 글자, 숫자, -, _만 쓸 수 있습니다.")
     }
-    let path = "/sdcard/" + name.precomposedStringWithCanonicalMapping
+    let path = Access.storage + "/" + name.precomposedStringWithCanonicalMapping
+    try Access.check(path)
     let marker = path + "/\(Store.ownPrefix)test"
     if try adb.stat(path) == nil {
-        try adb.shell("mkdir -- \(Adb.quote(path)) && touch -- \(Adb.quote(marker))")
+        try adb.shell("mkdir -- \"$1\" && touch -- \"$2\"", [path, marker])
     }
     guard try adb.stat(marker) != nil else { throw Failure("휴대폰에 이미 있는 폴더입니다. 다른 이름을 쓰세요: \(path)") }
     return path
@@ -108,7 +110,7 @@ func openTestFolder(_ name: String, _ adb: Adb) throws -> String {
 func connect(_ options: Options) throws -> (Adb, root: String) {
     try Adb.ensureServer(adbPath: findAdb(options["--adb"]))
     let adb = try findPhone(options["--serial"])
-    return (adb, try options["--test-folder"].map { try openTestFolder($0, adb) } ?? "/sdcard")
+    return (adb, try options["--test-folder"].map { try openTestFolder($0, adb) } ?? Access.storage)
 }
 
 var signals: [DispatchSourceSignal] = []

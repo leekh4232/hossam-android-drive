@@ -64,7 +64,7 @@ def command_line():
     code, out = cli("rm", "ABC.txt"); check("rm 확인 없으면 거절", code == 3 and "ABC.txt" in shell(f"ls {ROOT}"), out)
     code, out = cli("rm", "보냄", "--confirm"); check("rm 폴더는 recursive 필요", code == 1 and "보냄" in shell(f"ls {ROOT}"), out)
     code, out = cli("rm", "", "--confirm", "--recursive"); check("rm 맨 위 폴더 거절", code == 1, out)
-    code, out = cli("rm", "ABC.txt", "보냄", "--confirm", "--recursive"); check("rm", code == 0 and out["files"] == 6 and out["restorable"] and "보냄" not in shell(f"ls {ROOT}"), out)
+    code, out = cli("rm", "ABC.txt", "보냄", "--confirm", "--recursive"); check("rm", code == 0 and out["files"] == 6 and "보냄" not in shell(f"ls {ROOT}"), out)
     code, out = cli("trash"); check("trash", code == 0 and out[0]["files"] + (out[1]["files"] if len(out) > 1 else 0) == 6, out)
     cli("mkdir", "보냄"); cli("push", mac("다른/한글.txt", b"other"), "보냄")
     results = [cli("restore", b["id"])[1] for b in out]; kept = [k for r in results for k in r["kept"]]

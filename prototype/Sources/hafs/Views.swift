@@ -263,7 +263,7 @@ private struct DevicePanel: View {
         if now.isOpen {
             if !now.settings.sawTrashNotice {
                 Notice(kind: .plain, title: "지운 파일은 맥의 휴지통으로 가지 않습니다",
-                       text: "Finder에서 지우면 「바로 삭제된다」고 묻습니다. 실제로는 휴대폰의 숨은 보관함으로 옮기므로 이 창에서 되돌릴 수 있습니다. 비우기 전까지는 휴대폰의 공간을 씁니다. Android/data와 Android/obb 안의 파일과, 덮어쓴 파일의 원래 내용은 되돌릴 수 없습니다.") {
+                       text: "Finder에서 지우면 「바로 삭제된다」고 묻습니다. 실제로는 휴대폰의 숨은 보관함으로 옮기므로 이 창에서 되돌릴 수 있습니다. 비우기 전까지는 휴대폰의 공간을 씁니다. 덮어쓴 파일의 원래 내용은 되돌릴 수 없습니다. 시스템 파일과 앱 내부 파일은 보이지 않습니다.") {
                     Button("알겠습니다") { model.setting(\.sawTrashNotice).wrappedValue = true }.buttonStyle(Push(kind: .primary))
                 }
             }

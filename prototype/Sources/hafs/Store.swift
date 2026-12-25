@@ -42,6 +42,7 @@ final class Node {
     var onPhone = false
     var localOnly = false    // .DS_Store와 ._ 파일. 맥에만 두고 보내지 않는다.
     var removed = false
+    var deletedName: String? // 열린 채 지워서 macOS가 .nfs. 이름을 붙였으면, 원래 이름
     var staged: Staged?
     var download: Download?
     // 폴더일 때
@@ -176,9 +177,6 @@ final class Store {
         name == ".DS_Store" || name.hasPrefix("._") || name == ".apdisk"
     }
 
-    /// 맥이 볼륨마다 만들려는 폴더. 휴대폰에 만들지 않고 거절한다.
-    private static let systemFolders: Set<String> = [".Trashes", ".Spotlight-V100", ".fseventsd", ".TemporaryItems", ".DocumentRevisions-V100"]
-
     private func path(_ node: Node) -> String {
         node === rootNode ? root : path(node.parent) + "/" + node.name
     }
@@ -195,9 +193,13 @@ final class Store {
             hafs.log("휴대폰이 받지 않는 문자(\" * : < > ? \\ | 와 줄바꿈 등)가 이름에 있어 거절함: \(name.debugDescription)")
             throw NFSStatus.inval
         }
-        guard !name.hasPrefix(Self.ownPrefix), !Self.systemFolders.contains(name) else { throw NFSStatus.acces }
         guard name.utf8.count <= 255 else { throw NFSStatus.nametoolong }
         return name
+    }
+
+    private func checkAccess(_ dir: Node, _ name: String) throws {
+        let path = lock.sync { self.path(dir) + "/" + name }
+        guard Access.allows(path) else { hafs.log("시스템 파일이나 앱 내부 파일의 이름이라 거절함: \(path)"); throw NFSStatus.inval } // acces면 Finder가 관리자 암호를 묻는다.
     }
 
     private func makeNode(_ name: String, in parent: Node, isDirectory: Bool) -> Node {
@@ -260,7 +262,7 @@ final class Store {
             for attempt in 1...3 {
                 let (path, changes) = lock.sync { (self.path(dir), dir.changes) }
                 let start = Date()
-                let entries = try phone { try adb.list(path) }
+                let entries = try phone { try adb.visible(path) }
                 let merged = lock.sync { () -> Bool in
                     // 목록을 받는 사이 이 폴더를 바꿨으면 오래된 목록으로 덮지 않는다.
                     guard dir.changes == changes || (attempt == 3 && dir.children == nil) else { return false }
@@ -277,8 +279,7 @@ final class Store {
     private func merge(_ entries: [Adb.Entry], into dir: Node) {
         if dir.children == nil { dir.children = [:] }
         var seen = Set<Data>()
-        for entry in entries where (entry.isDirectory || entry.isFile) && entry.name != "." && entry.name != ".."
-            && !entry.name.contains("/") && !entry.name.hasPrefix(Self.ownPrefix) && !Self.isJunk(entry.name) {
+        for entry in entries {
             let key = Node.key(entry.name)
             seen.insert(key)
             var node = dir.children?[key]
@@ -295,7 +296,7 @@ final class Store {
                 found.mtime = time
             }
         }
-        for (key, node) in dir.children ?? [:] where !seen.contains(key) {
+        for (key, node) in dir.children ?? [:] where !seen.contains(key) && node.deletedName == nil {
             if node.staged != nil { node.onPhone = false } else { forget(node) }
         }
     }
@@ -314,7 +315,7 @@ final class Store {
     /// 맥 전용 파일은 이름으로 찾을 때만 보인다. macOS가 원본과 함께 ._ 파일을 지워서, 목록에 있으면 폴더 삭제가 오류로 끝난다.
     func entries(_ dir: Node, after id: UInt64) throws -> [Node] {
         try load(dir)
-        return lock.sync { (dir.children ?? [:]).values.filter { $0.id > id && !$0.localOnly }.sorted { $0.id < $1.id } }
+        return lock.sync { (dir.children ?? [:]).values.filter { $0.id > id && !$0.localOnly && $0.deletedName == nil }.sorted { $0.id < $1.id } }
     }
 
     struct Attributes { let id: UInt64, isDirectory: Bool, size: UInt64, mtime: Date }
@@ -422,7 +423,7 @@ final class Store {
     }
 
     private func touch(_ path: String, _ time: Date) {
-        do { try adb.shell("touch -c -m -d @\(time.phoneTime) -- \(Adb.quote(path))") } catch { hafs.log("수정 시각을 바꾸지 못함: \(error)") }
+        do { try adb.shell("touch -c -m -d @\(time.phoneTime) -- \"$1\"", [path]) } catch { hafs.log("수정 시각을 바꾸지 못함: \(error)") }
     }
 
     /// 여기서는 맥의 임시 보관까지만 끝난다. 휴대폰 저장은 뒤이어 하고 따로 알린다.
@@ -432,6 +433,7 @@ final class Store {
 
     func create(_ dir: Node, _ name: String, exclusive: Bool) throws -> Node {
         let name = try Self.validName(name)
+        if !Self.isJunk(name) { try checkAccess(dir, name) }
         try load(dir)
         let file = try LocalFile(in: session)
         return try lock.sync {
@@ -452,6 +454,7 @@ final class Store {
 
     func mkdir(_ dir: Node, _ name: String) throws -> Node {
         let name = try Self.validName(name)
+        try checkAccess(dir, name)
         try load(dir)
         return try jobs.run("mkdir \(dir.id) \(name)") { [self] in
             try phoneLock.sync {
@@ -459,7 +462,7 @@ final class Store {
                     if dir.child(name) != nil { throw NFSStatus.exist }
                     return self.path(dir) + "/" + name
                 }
-                try phone { try adb.shell("mkdir -- \(Adb.quote(path))") }
+                try phone { try adb.shell("mkdir -- \"$1\"", [path]) }
                 return lock.sync {
                     let node = makeNode(name, in: dir, isDirectory: true)
                     node.onPhone = true
@@ -488,14 +491,8 @@ final class Store {
                     return node.onPhone ? self.path(node) : nil
                 }
                 if let path {
-                    let quoted = Adb.quote(path)
-                    try phone {
-                        if directory {
-                            // 폴더에는 방금 취소한 전송의 임시 파일이나, 목록에서 숨긴 맥 전용 파일이 남아 있을 수 있다.
-                            try adb.shell("rm -f -- \(quoted)/\(Self.ownPrefix)*.part \(quoted)/.DS_Store \(quoted)/._*; rmdir -- \(quoted)")
-                            trash.rememberFolder(path)
-                        } else { try trash.take(path) }
-                    }
+                    let original = lock.sync { node.deletedName.map { self.path(node.parent) + "/" + $0 } }
+                    try phone { try directory ? trash.takeEmptied(path) : trash.take(path, original: original) }
                 }
                 lock.sync { forget(node) }
             }
@@ -506,6 +503,8 @@ final class Store {
         let newName = try Self.validName(newName)
         try jobs.run("rename \(from.id) \(oldName) \(to.id) \(newName)") { [self] in
             let node = try lookup(from, oldName)
+            let deleting = newName.hasPrefix(Access.openDeleted) && !node.isDirectory && !node.localOnly
+            if !deleting && !Self.isJunk(newName) { try checkAccess(to, newName) }
             try load(to)
             var target = lock.sync { to.child(newName) }
             if target === node { target = nil } // 대소문자나 자모 조합만 바꾸는 경우
@@ -521,11 +520,11 @@ final class Store {
                 }
                 if let source {
                     try phone {
-                        if let emptyFolder { try adb.shell("rmdir -- \(Adb.quote(emptyFolder))") }
+                        // 숨은 항목이 든 폴더는 비어 보여도 대신하지 않는다.
+                        if let emptyFolder { do { try adb.shell("rmdir -- \"$1\"", [emptyFolder]) } catch { throw NFSStatus.notempty } }
                         if node.isDirectory && target == nil && lock.sync({ to.child(newName) === node }) {
                             // 대소문자만 바꾸는 폴더는 목적지가 자기 자신이라 다른 이름을 거친다.
-                            let (from, middle, into) = (Adb.quote(source), Adb.quote("\(source).hafs-\(randomHex(4))"), Adb.quote(destination))
-                            try adb.shell("mv -- \(from) \(middle) && { mv -- \(middle) \(into) || { mv -- \(middle) \(from); false; }; }")
+                            try adb.shell(#"mv -- "$1" "$2" && { mv -- "$2" "$3" || { mv -- "$2" "$1"; false; }; }"#, [source, "\(source).hafs-\(randomHex(4))", destination])
                         } else {
                             try adb.move(source, to: destination, replacing: !node.isDirectory && lock.sync { to.child(newName) != nil })
                         }
@@ -536,6 +535,7 @@ final class Store {
                     let replaced = target?.onPhone == true
                     if let target { forget(target) }
                     node.parent.drop(node)
+                    node.deletedName = deleting ? node.deletedName ?? node.name : nil
                     node.name = newName
                     node.onPhone = node.onPhone || (replaced && source == nil)
                     node.localOnly = Self.isJunk(newName)
@@ -619,7 +619,7 @@ final class Store {
         } catch {
             // 보내는 사이 폴더 이름이 바뀌었으면 임시 파일도 새 폴더에 있다.
             let moved = lock.sync { node.removed ? folder : path(node.parent) } + part.dropFirst(folder.count)
-            if (try? adb.shell("rm -f -- \(Adb.quote(part)) \(Adb.quote(moved))")) != nil { parts.remove(part) }
+            if (try? adb.shell("rm -f -- \"$1\" \"$2\"", [part, moved])) != nil { parts.remove(part) }
             lock.sync {
                 staged.uploading = false
                 staged.sent = 0
@@ -732,7 +732,7 @@ final class Store {
 
     private func readSpace(patience: TimeInterval = Jobs.patience) throws -> Space {
         try jobs.run("space", patience: patience) { [self] in
-            let text = try phone { try adb.shell("stat -f -c '%S %b %a' -- \(Adb.quote(root))") }
+            let text = try phone { try adb.shell("stat -f -c '%S %b %a' -- \"$1\"", [root]) }
             let numbers = text.split(whereSeparator: \.isWhitespace).compactMap { UInt64($0) }
             guard numbers.count == 3 else { hafs.log("남은 용량을 읽지 못함: \(text)"); throw NFSStatus.io }
             let value = Space(total: numbers[0] * numbers[1], available: numbers[0] * numbers[2])
@@ -811,7 +811,7 @@ final class PartList {
     func clean(adb: Adb, root: String) {
         for path in paths where path.hasPrefix(root + "/") {
             guard let name = path.split(separator: "/").last, name.hasPrefix(Store.ownPrefix), name.hasSuffix(".part") else { continue }
-            if (try? adb.shell("rm -f -- \(Adb.quote(path))")) != nil { remove(path) }
+            if (try? adb.shell("rm -f -- \"$1\"", [path])) != nil { remove(path) }
         }
     }
 }

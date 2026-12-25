@@ -150,7 +150,7 @@ final class Hub {
         work.async { [self] in
             do {
                 let adb = try Adb.checked(serial)
-                try open(adb, root: config.testFolder.map { try openTestFolder($0, adb) } ?? "/sdcard")
+                try open(adb, root: config.testFolder.map { try openTestFolder($0, adb) } ?? Access.storage)
             } catch {
                 log("연결하지 못함: \(error)")
                 lock.sync { problem = "\(error)"; held = serial; connecting = false }

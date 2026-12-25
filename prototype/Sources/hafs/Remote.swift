@@ -14,20 +14,22 @@ struct Remote {
     struct Listing: Encodable { let path: String; let total, offset: Int; let has_more: Bool; let next_offset: Int?; let items: [Item] }
     struct Copied: Encodable { let files: Int; let bytes: UInt64; let saved, skipped: [String] }
     struct Changed: Encodable { let path: String }
-    struct Deleted: Encodable { let deleted: [String]; let files: Int; let restorable: Bool }
+    struct Deleted: Encodable { let deleted: [String]; let files: Int }
 
     // MARK: 경로
 
     /// 「DCIM/a.jpg」와 「/sdcard/DCIM/a.jpg」를 모두 받는다. 정한 폴더 밖으로는 나가지 못한다.
     private func full(_ path: String) throws -> String {
-        var path = path.precomposedStringWithCanonicalMapping
-        if path.hasPrefix("/") {
-            guard path == root || path.hasPrefix(root + "/") else { throw Failure("\(root) 밖의 경로는 쓸 수 없습니다: \(path)", code: 2) }
-            path = String(path.dropFirst(root.count))
+        var parts = Access.parts(path.precomposedStringWithCanonicalMapping)
+        if parts.count > 1, parts[0].isEmpty {
+            let top = Access.parts(root)
+            guard parts.starts(with: top) else { throw Failure("\(root) 밖의 경로는 쓸 수 없습니다: \(path)", code: 2) }
+            parts.removeFirst(top.count)
         }
-        let parts = path.split(separator: "/").filter { $0 != "." }
         guard !parts.contains("..") else { throw Failure("경로에 ..을 쓸 수 없습니다: \(path)", code: 2) }
-        return ([root] + parts.map(String.init)).joined(separator: "/")
+        let full = ([root] + parts.filter { !$0.isEmpty && $0 != "." }).joined(separator: "/")
+        try Access.check(full)
+        return full
     }
 
     private func existing(_ path: String) throws -> (path: String, entry: Adb.Entry) {
@@ -45,10 +47,11 @@ struct Remote {
         return full
     }
 
-    private func name(_ path: String) -> String { String(path.split(separator: "/").last ?? "") }
-    private func parent(_ path: String) -> String { String(path.prefix(upTo: path.lastIndex(of: "/")!)) }
+    private func name(_ path: String) -> String { Access.parts(path).last! }
+    private func parent(_ path: String) -> String { Access.parts(path).dropLast().joined(separator: "/") }
 
     private func checkName(_ path: String) throws {
+        try Access.check(path)
         guard (try? Store.validName(name(path))) != nil else { throw Failure("휴대폰에 쓸 수 없는 이름입니다(\" * : < > ? \\ | 금지, 255바이트까지): \(name(path))") }
     }
 
@@ -58,18 +61,14 @@ struct Remote {
 
     // MARK: 보기
 
-    private func children(_ folder: String) throws -> [Adb.Entry] {
-        try adb.list(folder).filter { $0.name != "." && $0.name != ".." && !$0.name.hasPrefix(Store.ownPrefix) }
-    }
-
     func list(_ path: String, limit: Int, offset: Int) throws -> Listing {
         let folder = try folder(path)
         let time = ISO8601DateFormatter()
-        let entries = try children(folder).sorted { $0.name < $1.name }
+        let entries = try adb.visible(folder).sorted { $0.name < $1.name }
         let page = entries.dropFirst(offset).prefix(limit)
         let end = offset + page.count
         return Listing(path: folder, total: entries.count, offset: offset, has_more: end < entries.count, next_offset: end < entries.count ? end : nil, items: page.map {
-            Item(name: $0.name, path: folder + "/" + $0.name, type: $0.isDirectory ? "folder" : $0.isFile ? "file" : "other",
+            Item(name: $0.name, path: folder + "/" + $0.name, type: $0.isDirectory ? "folder" : "file",
                  size: $0.isFile ? $0.size : nil, modified: time.string(from: Date(timeIntervalSince1970: TimeInterval($0.mtime))))
         })
     }
@@ -78,6 +77,7 @@ struct Remote {
 
     func push(_ sources: [String], to target: String, overwrite: Bool) throws -> Copied {
         let folder = try folder(target)
+        for source in sources { try Access.check(folder + "/" + URL(fileURLWithPath: source).lastPathComponent) }
         if overwrite, approve != nil {
             try askToReplace(try sources.flatMap { try replaced(URL(fileURLWithPath: $0), in: folder) }, where: "휴대폰")
         }
@@ -95,7 +95,7 @@ struct Remote {
     /// 넣으면 덮어쓰게 될 휴대폰의 파일
     private func replaced(_ source: URL, in folder: String) throws -> [String] {
         let path = folder + "/" + source.lastPathComponent.precomposedStringWithCanonicalMapping
-        guard let old = try adb.stat(path) else { return [] }
+        guard Access.allows(path), let old = try adb.stat(path) else { return [] }
         guard old.isDirectory, isDirectory(source.path) else { return [path] }
         return try FileManager.default.contentsOfDirectory(atPath: source.path).flatMap { try replaced(source.appendingPathComponent($0), in: path) }
     }
@@ -105,13 +105,13 @@ struct Remote {
         let target = folder.appendingPathComponent(name(path).precomposedStringWithCanonicalMapping)
         guard FileManager.default.fileExists(atPath: target.path) else { return [] }
         guard entry.isDirectory else { return [target.path] }
-        return try children(path).flatMap { try replaced(path + "/" + $0.name, $0, in: target) }
+        return try adb.visible(path).flatMap { try replaced(path + "/" + $0.name, $0, in: target) }
     }
 
     /// 보내지 못해 맥에 남긴 파일 하나를 원래 자리에 넣는다. 같은 이름이 있으면 「이름 2」처럼 바꾸어 둘 다 남긴다.
     func resend(_ file: URL, to relative: String, progress: @escaping (Transfer) -> Void) throws {
         let folder = parent(try full(relative))
-        try adb.shell("mkdir -p -- \(Adb.quote(folder))")
+        try adb.shell("mkdir -p -- \"$1\"", [folder])
         let base = file.deletingPathExtension().lastPathComponent, dot = file.pathExtension.isEmpty ? "" : "." + file.pathExtension
         var name = file.lastPathComponent, number = 2
         while try adb.stat(folder + "/" + name.precomposedStringWithCanonicalMapping) != nil { name = "\(base) \(number)\(dot)"; number += 1 }
@@ -131,12 +131,12 @@ struct Remote {
         var info = stat()
         guard lstat(source.path, &info) == 0 else { throw Failure("맥에 없는 파일입니다: \(source.path)") }
         let kind = info.st_mode & S_IFMT
-        guard kind == S_IFREG || kind == S_IFDIR, !Store.isJunk(source.lastPathComponent) else { return result.skipped.append(source.path) }
+        guard kind == S_IFREG || kind == S_IFDIR, Access.allows(path) else { return result.skipped.append(source.path) }
         try checkName(path)
         let old = try adb.stat(path)
         if kind == S_IFDIR {
             if let old, !old.isDirectory { throw Failure("같은 이름의 파일이 휴대폰에 있습니다: \(path)") }
-            if old == nil { try adb.shell("mkdir -- \(Adb.quote(path))") }
+            if old == nil { try adb.shell("mkdir -- \"$1\"", [path]) }
             for name in try FileManager.default.contentsOfDirectory(atPath: source.path).sorted() {
                 try push(source.appendingPathComponent(name), into: path, overwrite, &result)
             }
@@ -152,7 +152,7 @@ struct Remote {
             guard try adb.stat(part)?.size == size else { throw Failure("휴대폰에 도착한 크기가 다릅니다: \(path)") }
             try adb.move(part, to: path, replacing: overwrite)
         } catch {
-            _ = try? adb.shell("rm -f -- \(Adb.quote(part))")
+            _ = try? adb.shell("rm -f -- \"$1\"", [part])
             throw error
         }
         result.bytes += size
@@ -175,7 +175,7 @@ struct Remote {
         if entry.isDirectory {
             if !exists { try FileManager.default.createDirectory(at: target, withIntermediateDirectories: false) }
             guard isDirectory(target.path) else { throw Failure("같은 이름의 파일이 맥에 있습니다: \(target.path)") }
-            for child in try children(path) {
+            for child in try adb.visible(path) {
                 try pull(path + "/" + child.name, child, into: target, overwrite, &result)
             }
             return
@@ -214,7 +214,7 @@ struct Remote {
         try checkName(path)
         guard try adb.stat(path) == nil else { throw Failure("같은 이름이 이미 있습니다: \(path)") }
         guard try adb.stat(parent(path))?.isDirectory == true else { throw Failure("상위 폴더가 없습니다: \(parent(path))") }
-        try adb.shell("mkdir -- \(Adb.quote(path))")
+        try adb.shell("mkdir -- \"$1\"", [path])
         return Changed(path: path)
     }
 
@@ -249,16 +249,15 @@ struct Remote {
             try checkNotRoot(path)
             guard entry.isDirectory else { files += 1; continue }
             guard recursive else { throw Failure("폴더입니다: \(path). 안의 파일까지 지우려면 recursive를 지정하세요.") }
-            files += Int(try adb.shell("find \(Adb.quote(path)) -type f | wc -l", timeout: 60).trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+            files += Int(try adb.shell("find \"$1\" -type f | wc -l", [path], timeout: 60).trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
         }
         guard confirm else {
             throw Failure("지우지 않았습니다. 지우려면 confirm이 필요합니다. 대상: \(targets.map(\.path).joined(separator: ", ")) (파일 \(files)개)", code: 3)
         }
-        let restorable = targets.allSatisfy { trash.keeps($0.path) }
-        try approve?("AI가 파일 \(files)개를 삭제하려고 합니다", restorable ? "휴대폰의 보관함으로 옮깁니다. 비우기 전까지 되돌릴 수 있습니다." : "앱 전용 폴더의 파일은 보관하지 않고 바로 지웁니다. 되돌릴 수 없습니다.", "\(files)개 삭제", targets.map(\.path))
+        try approve?("AI가 파일 \(files)개를 삭제하려고 합니다", "휴대폰의 보관함으로 옮깁니다. 비우기 전까지 되돌릴 수 있습니다.", "\(files)개 삭제", targets.map(\.path))
         let trash = trash
         for (path, _) in targets { try trash.take(path, timeout: 300) }
-        return Deleted(deleted: targets.map(\.path), files: files, restorable: restorable)
+        return Deleted(deleted: targets.map(\.path), files: files)
     }
 
     var trash: Trash { Trash(adb: adb, root: root) }
@@ -343,14 +342,14 @@ enum Command {
                 show(batches, batches.map { "\($0.id)\t\($0.files)개 \(sizeText($0.bytes))\t\($0.title)" }.joined(separator: "\n"))
             case "restore":
                 let result = try use { try $0.trash.restore(rest[0]) }
-                show(result, result.restored ? "되돌렸습니다." : "같은 이름이 있어 보관함에 남긴 것: \(result.kept.joined(separator: ", "))")
+                show(result, result.restored ? "되돌렸습니다." : "되돌리지 못해 보관함에 남긴 것: \(result.kept.joined(separator: ", "))")
             case "empty":
                 guard options.has("--confirm") else { throw Failure("비우지 않았습니다. 되돌릴 수 없으므로 --confirm이 필요합니다.", code: 3) }
                 let done = try use { remote -> [String: Bool] in try remote.trash.empty(rest.first); return ["emptied": true] }
                 show(done, "보관함을 비웠습니다.")
             default:
                 let result = try use { try $0.delete(rest, recursive: options.has("--recursive"), confirm: options.has("--confirm")) }
-                show(result, "파일 \(result.files)개를 " + (result.restorable ? "보관함으로 옮겼습니다. 보려면 hafs trash" : "지웠습니다. 앱 전용 폴더라 되돌릴 수 없는 것이 있습니다."))
+                show(result, "파일 \(result.files)개를 보관함으로 옮겼습니다. 보려면 hafs trash")
             }
             return 0
         } catch {

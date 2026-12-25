@@ -8,7 +8,7 @@ final class McpServer {
     private static let versionKey = "io.modelcontextprotocol/protocolVersion"
     private static let info = ["name": "hafs", "title": "안드로이드 파일", "version": "0.1.0"]
     private static let instructions = """
-    USB로 연결한 안드로이드 휴대폰의 공유 저장소(/sdcard)를 다룬다. 경로는 DCIM/Camera처럼 /sdcard 기준이다. \
+    USB로 연결한 안드로이드 휴대폰의 공유 저장소(/sdcard)를 다룬다. 경로는 DCIM/Camera처럼 /sdcard 기준이다. 시스템 파일과 앱 내부 파일(맨 위의 Android 폴더, 점으로 시작하는 이름)은 보이지 않고 다룰 수 없다. \
     넣기와 가져오기가 성공으로 끝나면 저장까지 끝난 것이다. 지운 파일은 휴대폰의 보관함에 남아 hafs_restore로 되돌릴 수 있다. \
     hafs_delete는 먼저 confirm 없이 불러 대상을 사용자에게 보여 주고, 사용자가 동의한 뒤에만 confirm: true로 다시 부른다. \
     삭제와 덮어쓰기는 앱 화면에서 사람이 한 번 더 확인하며, 그동안 도구의 답이 늦을 수 있다. 앱이 꺼져 있으면 실패한다.
@@ -174,7 +174,7 @@ final class McpServer {
                               "offset": ["type": "integer", "minimum": 0, "default": 0, "description": "건너뛸 개수"]],
                  required: [],
                  output: object(["path": text, "total": number, "offset": number, "has_more": ["type": "boolean"], "next_offset": number,
-                                 "items": ["type": "array", "items": object(["name": text, "path": text, "type": ["type": "string", "enum": ["file", "folder", "other"]], "size": number, "modified": text], optional: ["size"])]],
+                                 "items": ["type": "array", "items": object(["name": text, "path": text, "type": ["type": "string", "enum": ["file", "folder"]], "size": number, "modified": text], optional: ["size"])]],
                                 optional: ["next_offset"]),
                  readOnly: true, idempotent: true) { arguments in
                 let path = try arguments.values["path"] == nil ? "" : arguments.text("path")
@@ -211,9 +211,9 @@ final class McpServer {
                 return try self.use("「\(path)」을 「\(target)」으로 옮기기") { try $0.move(path, to: target) }
             },
             Tool(name: "hafs_delete", title: "삭제",
-                 description: "휴대폰의 파일이나 폴더를 보관함으로 옮긴다. hafs_restore로 되돌릴 수 있지만, Android/data와 Android/obb 안은 바로 지워진다(restorable이 false). confirm 없이 부르면 지우지 않고 대상과 파일 수를 오류로 알려 준다. 그 내용을 사용자에게 보여 주고 동의를 받은 뒤에만 confirm: true로 부른다. 그러면 앱 화면에서 사람이 한 번 더 확인한다.",
+                 description: "휴대폰의 파일이나 폴더를 보관함으로 옮긴다. hafs_restore로 되돌릴 수 있다. confirm 없이 부르면 지우지 않고 대상과 파일 수를 오류로 알려 준다. 그 내용을 사용자에게 보여 주고 동의를 받은 뒤에만 confirm: true로 부른다. 그러면 앱 화면에서 사람이 한 번 더 확인한다.",
                  properties: ["paths": strings(phonePath), "recursive": flag("폴더를 안의 파일까지 지울지"), "confirm": flag("사용자가 이 대상의 삭제에 동의했을 때만 true")],
-                 required: ["paths"], output: object(["deleted": texts, "files": number, "restorable": ["type": "boolean"]]), destructive: true) { arguments in
+                 required: ["paths"], output: object(["deleted": texts, "files": number]), destructive: true) { arguments in
                 let paths = try arguments.texts("paths"), recursive = try arguments.flag("recursive"), confirm = try arguments.flag("confirm")
                 return try self.use("\(paths.count)개 삭제\(confirm ? "" : " 대상 확인")", changes: confirm) { try $0.delete(paths, recursive: recursive, confirm: confirm) }
             },
@@ -223,7 +223,7 @@ final class McpServer {
                  output: object(["batches": ["type": "array", "items": object(["id": text, "date": text, "title": text, "files": number, "bytes": number])]]),
                  readOnly: true, idempotent: true) { _ in Batches(batches: try self.use("보관함 보기", changes: false) { try $0.trash.list() }) },
             Tool(name: "hafs_restore", title: "지운 것 되돌리기",
-                 description: "보관함의 묶음 하나를 원래 자리로 되돌린다. 그 자리에 같은 이름이 있으면 덮어쓰지 않고 보관함에 남기며, kept로 알려 준다.",
+                 description: "보관함의 묶음 하나를 원래 자리로 되돌린다. 그 자리에 같은 이름이 있거나 시스템 폴더에 있던 것이면 보관함에 남기고, kept로 알려 준다.",
                  properties: ["id": string("hafs_list_deleted가 돌려준 묶음의 id")], required: ["id"],
                  output: object(["restored": ["type": "boolean"], "kept": texts])) { arguments in
                 let id = try arguments.text("id")
