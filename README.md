@@ -2,6 +2,9 @@
 
 안드로이드 기기를 USB로 꽂으면 그 안의 파일을 맥 Finder의 폴더(`~/hafs/Phone`)로 보여 주는 macOS 앱임. 휴대폰과 태블릿에서 쓰며, 기기에 따로 설치할 앱은 없음
 
+- 소개 페이지: <https://had.hossam.kr>
+- 내려받기: [최신 릴리스](https://github.com/leekh4232/hossam-android-drive/releases/latest)
+
 ![파일을 보내는 중인 앱 창](docs/app/transfer-light.png)
 
 ## 하는 일
