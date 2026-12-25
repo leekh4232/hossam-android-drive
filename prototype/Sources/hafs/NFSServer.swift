@@ -43,8 +43,10 @@ final class NFSServer {
     static let transfer: UInt32 = 65536
     let store: Store
     /// 마운트할 때 한 번만 쓰는 경로. 다른 사용자가 볼 수 있어도, 한 번 쓰고 나면 통하지 않는다.
-    let exportPath = "/" + randomHex(16)
+    /// Finder가 마지막 부분을 창 제목으로 쓰므로 휴대폰 이름을 붙인다. 한글이 들어가면 macOS가 마운트를 거절한다.
+    private let exportPath: String
     private(set) var port: UInt16 = 0
+    var source: String { "127.0.0.1:\(exportPath)" }
     private let handleKey = Data((0..<16).map { _ in UInt8.random(in: 0...255) })
     private let fsid = UInt64.random(in: 1...UInt64(UInt32.max))
     private let verifier = UInt64.random(in: 1...UInt64.max)
@@ -52,10 +54,12 @@ final class NFSServer {
     private let requests = OperationQueue()
     private let lock = NSLock()
     private var mountOpen = true
+    private var connections: [ObjectIdentifier: Socket] = [:]
     private let uid = getuid(), gid = getgid()
 
-    init(store: Store) throws {
+    init(store: Store, title: String) throws {
         self.store = store
+        exportPath = "/\(randomHex(16))/\(title.filter { $0.isASCII && ($0.isLetter || $0.isNumber || " -_".contains($0)) }.prefix(40))"
         requests.maxConcurrentOperationCount = 24
         listener = Darwin.socket(AF_INET, SOCK_STREAM, 0)
         var address = Socket.loopbackAddress(port: 0)
@@ -79,9 +83,18 @@ final class NFSServer {
         }
     }
 
+    /// 더 받지 않고, 열린 연결도 끊는다.
+    func stop() {
+        shutdown(listener, SHUT_RDWR)
+        close(listener)
+        lock.sync { connections.values.forEach { $0.abort() } }
+    }
+
     func closeMounting() { lock.sync { mountOpen = false } }
 
     private func serve(_ socket: Socket) {
+        lock.sync { connections[ObjectIdentifier(socket)] = socket }
+        defer { lock.sync { connections[ObjectIdentifier(socket)] = nil } }
         let writing = NSLock()
         var message = Data()
         while let header = try? socket.read(4) {

@@ -9,8 +9,9 @@ final class McpServer {
     private static let info = ["name": "hafs", "title": "안드로이드 파일", "version": "0.1.0"]
     private static let instructions = """
     USB로 연결한 안드로이드 휴대폰의 공유 저장소(/sdcard)를 다룬다. 경로는 DCIM/Camera처럼 /sdcard 기준이다. \
-    넣기와 가져오기가 성공으로 끝나면 저장까지 끝난 것이다. 삭제는 휴지통 없이 영구적이다. \
-    hafs_delete는 먼저 confirm 없이 불러 대상을 사용자에게 보여 주고, 사용자가 동의한 뒤에만 confirm: true로 다시 부른다.
+    넣기와 가져오기가 성공으로 끝나면 저장까지 끝난 것이다. 지운 파일은 휴대폰의 보관함에 남아 hafs_restore로 되돌릴 수 있다. \
+    hafs_delete는 먼저 confirm 없이 불러 대상을 사용자에게 보여 주고, 사용자가 동의한 뒤에만 confirm: true로 다시 부른다. \
+    삭제와 덮어쓰기는 앱 화면에서 사람이 한 번 더 확인하며, 그동안 도구의 답이 늦을 수 있다. 앱이 꺼져 있으면 실패한다.
     """
 
     private struct Tool {
@@ -142,9 +143,8 @@ final class McpServer {
                          "idempotentHint": tool.idempotent, "openWorldHint": false] as [String: Any]]
     }
 
-    private func remote() throws -> Remote {
-        let (adb, root) = try connect(options)
-        return Remote(adb: adb, root: root)
+    private func use<T: Encodable>(_ title: String, changes: Bool = true, _ body: (Remote) throws -> T) throws -> T {
+        try withRemote("AI", title, options, changes: changes, body)
     }
 
     private func makeTools() -> [Tool] {
@@ -159,6 +159,7 @@ final class McpServer {
         let transfer = object(["files": number, "bytes": number, "saved": texts, "skipped": texts])
         let changed = object(["path": text])
         struct Devices: Encodable { let devices: [Remote.Device] }
+        struct Batches: Encodable { let batches: [Trash.Batch] }
         struct Volume: Encodable { let connected: Bool; let status: String }
 
         return [
@@ -176,40 +177,63 @@ final class McpServer {
                                  "items": ["type": "array", "items": object(["name": text, "path": text, "type": ["type": "string", "enum": ["file", "folder", "other"]], "size": number, "modified": text], optional: ["size"])]],
                                 optional: ["next_offset"]),
                  readOnly: true, idempotent: true) { arguments in
-                try self.remote().list(arguments.values["path"] == nil ? "" : arguments.text("path"), limit: arguments.number("limit", 100, 1...1000), offset: arguments.number("offset", 0, 0...Int.max))
+                let path = try arguments.values["path"] == nil ? "" : arguments.text("path")
+                let limit = try arguments.number("limit", 100, 1...1000), offset = try arguments.number("offset", 0, 0...Int.max)
+                return try self.use("「\(path.isEmpty ? "맨 위" : path)」 폴더 보기", changes: false) { try $0.list(path, limit: limit, offset: offset) }
             },
             Tool(name: "hafs_push", title: "휴대폰에 넣기",
                  description: "맥의 파일이나 폴더를 휴대폰의 이미 있는 폴더 안에 넣는다. 성공으로 끝나면 휴대폰에 저장까지 끝난 것이다. 같은 이름이 있으면 overwrite가 없는 한 실패한다. 여러 개 중 하나가 실패하면 멈추며, 앞서 넣은 것은 남는다.",
                  properties: ["mac_paths": strings("맥 파일이나 폴더의 전체 경로 (예: ~/Downloads/a.pdf)"), "phone_folder": string("\(phonePath). 이미 있는 폴더"),
                               "overwrite": flag("같은 이름의 파일을 덮어쓸지. 사용자가 동의했을 때만 true")],
                  required: ["mac_paths", "phone_folder"], output: transfer, destructive: true) { arguments in
-                try self.remote().push(arguments.texts("mac_paths").map(arguments.macPath), to: arguments.text("phone_folder"), overwrite: arguments.flag("overwrite"))
+                let paths = try arguments.texts("mac_paths").map(arguments.macPath), folder = try arguments.text("phone_folder"), overwrite = try arguments.flag("overwrite")
+                return try self.use("\(paths.count)개를 「\(folder)」에 넣기") { try $0.push(paths, to: folder, overwrite: overwrite) }
             },
             Tool(name: "hafs_pull", title: "맥으로 가져오기",
                  description: "휴대폰의 파일이나 폴더를 맥의 이미 있는 폴더 안으로 복사한다. 휴대폰의 원본은 그대로다. 같은 이름이 있으면 overwrite가 없는 한 실패한다.",
                  properties: ["phone_paths": strings(phonePath), "mac_folder": string("받을 맥 폴더의 전체 경로 (예: ~/Downloads)"),
                               "overwrite": flag("맥의 같은 이름 파일을 덮어쓸지. 사용자가 동의했을 때만 true")],
                  required: ["phone_paths", "mac_folder"], output: transfer, destructive: true) { arguments in
-                try self.remote().pull(arguments.texts("phone_paths"), to: arguments.macPath(arguments.text("mac_folder")), overwrite: arguments.flag("overwrite"))
+                let paths = try arguments.texts("phone_paths"), folder = try arguments.macPath(arguments.text("mac_folder")), overwrite = try arguments.flag("overwrite")
+                return try self.use("\(paths.count)개를 맥으로 가져오기", changes: false) { try $0.pull(paths, to: folder, overwrite: overwrite) }
             },
             Tool(name: "hafs_make_folder", title: "새 폴더",
                  description: "휴대폰에 폴더 하나를 만든다. 상위 폴더가 있어야 하고, 같은 이름이 있으면 실패한다.",
-                 properties: ["path": string(phonePath)], required: ["path"], output: changed) { arguments in try self.remote().makeFolder(arguments.text("path")) },
+                 properties: ["path": string(phonePath)], required: ["path"], output: changed) { arguments in
+                let path = try arguments.text("path")
+                return try self.use("새 폴더 「\(path)」") { try $0.makeFolder(path) }
+            },
             Tool(name: "hafs_move", title: "이름 바꾸기와 옮기기",
                  description: "휴대폰의 파일이나 폴더 이름을 바꾸거나 옮긴다. new_path가 이미 있는 폴더면 그 안으로 옮긴다. 같은 이름을 덮어쓰지 않고 실패한다.",
                  properties: ["path": string(phonePath), "new_path": string("새 이름까지 적은 휴대폰 경로 (예: DCIM/새 이름.jpg)")],
-                 required: ["path", "new_path"], output: changed) { arguments in try self.remote().move(arguments.text("path"), to: arguments.text("new_path")) },
-            Tool(name: "hafs_delete", title: "영구 삭제",
-                 description: "휴대폰의 파일이나 폴더를 휴지통 없이 영구히 지운다. confirm 없이 부르면 지우지 않고 대상과 파일 수를 오류로 알려 준다. 그 내용을 사용자에게 보여 주고 동의를 받은 뒤에만 confirm: true로 부른다.",
+                 required: ["path", "new_path"], output: changed) { arguments in
+                let path = try arguments.text("path"), target = try arguments.text("new_path")
+                return try self.use("「\(path)」을 「\(target)」으로 옮기기") { try $0.move(path, to: target) }
+            },
+            Tool(name: "hafs_delete", title: "삭제",
+                 description: "휴대폰의 파일이나 폴더를 보관함으로 옮긴다. hafs_restore로 되돌릴 수 있지만, Android/data와 Android/obb 안은 바로 지워진다(restorable이 false). confirm 없이 부르면 지우지 않고 대상과 파일 수를 오류로 알려 준다. 그 내용을 사용자에게 보여 주고 동의를 받은 뒤에만 confirm: true로 부른다. 그러면 앱 화면에서 사람이 한 번 더 확인한다.",
                  properties: ["paths": strings(phonePath), "recursive": flag("폴더를 안의 파일까지 지울지"), "confirm": flag("사용자가 이 대상의 삭제에 동의했을 때만 true")],
-                 required: ["paths"], output: object(["deleted": texts, "files": number]), destructive: true) { arguments in
-                try self.remote().delete(arguments.texts("paths"), recursive: arguments.flag("recursive"), confirm: arguments.flag("confirm"))
+                 required: ["paths"], output: object(["deleted": texts, "files": number, "restorable": ["type": "boolean"]]), destructive: true) { arguments in
+                let paths = try arguments.texts("paths"), recursive = try arguments.flag("recursive"), confirm = try arguments.flag("confirm")
+                return try self.use("\(paths.count)개 삭제\(confirm ? "" : " 대상 확인")", changes: confirm) { try $0.delete(paths, recursive: recursive, confirm: confirm) }
+            },
+            Tool(name: "hafs_list_deleted", title: "보관함 보기",
+                 description: "지운 파일을 보관한 묶음을 새것부터 돌려준다. 묶음의 id를 hafs_restore에 쓴다. 보관함을 비우는 일은 사람이 앱에서 한다.",
+                 properties: [:], required: [],
+                 output: object(["batches": ["type": "array", "items": object(["id": text, "date": text, "title": text, "files": number, "bytes": number])]]),
+                 readOnly: true, idempotent: true) { _ in Batches(batches: try self.use("보관함 보기", changes: false) { try $0.trash.list() }) },
+            Tool(name: "hafs_restore", title: "지운 것 되돌리기",
+                 description: "보관함의 묶음 하나를 원래 자리로 되돌린다. 그 자리에 같은 이름이 있으면 덮어쓰지 않고 보관함에 남기며, kept로 알려 준다.",
+                 properties: ["id": string("hafs_list_deleted가 돌려준 묶음의 id")], required: ["id"],
+                 output: object(["restored": ["type": "boolean"], "kept": texts])) { arguments in
+                let id = try arguments.text("id")
+                return try self.use("지운 것 되돌리기") { try $0.trash.restore(id) }
             },
             Tool(name: "hafs_volume_status", title: "Finder 볼륨 상태",
                  description: "Finder에 연결한 볼륨(~/hafs/Phone)이 켜져 있는지, Finder로 넣은 파일이 휴대폰에 모두 저장됐는지 알려 준다. 케이블을 뽑아도 되는지 볼 때 쓴다.",
                  properties: [:], required: [], output: object(["connected": ["type": "boolean"], "status": text]), readOnly: true, idempotent: true) { _ in
-                let status = Control.send("status", timeout: 5)
-                return Volume(connected: status != nil, status: status ?? "연결된 볼륨이 없습니다.")
+                let reply = Control.ask(Message(command: "status"), timeout: 5)
+                return Volume(connected: reply?.state?.isOpen == true, status: reply?.text ?? "앱이 꺼져 있습니다.")
             },
         ]
     }

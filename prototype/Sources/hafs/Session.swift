@@ -1,22 +1,33 @@
 import Foundation
 
-/// 켜져 있는 동안의 연결 하나. 끝내는 길은 셋이다: 정상 종료, 강제 종료, 케이블 빠짐.
+/// 휴대폰 한 대와 볼륨 하나의 연결. 끝나는 길은 여럿이지만 뒷정리와 `onEnd`는 한 번만 한다.
 final class Session {
+    enum End { case ejected, disconnected, frozen }
+
     static let support = Mounter.home.appendingPathComponent("Library/Application Support/hafs")
     static let pidFile = support.appendingPathComponent("pid")
     static let staging = support.appendingPathComponent("staging")
+    private static let frozenLimit: TimeInterval = 60
 
-    private let adb: Adb
-    private let store: Store
+    let adb: Adb
+    let root: String
+    let store: Store
     private let server: NFSServer
     private let folder: URL
     private var guardPipe: Pipe?
     private var timer: DispatchSourceTimer?
     private let ending = NSLock()
     private var ended: (done: Bool, message: String)?
+    private var left = false
+    private let lock = NSLock()
+    private var lastAnswer = Date()
+    private var unplugged = false
+    var onEnd: (End, String) -> Void = { _, _ in }
+    /// 보관함에 넣은 수. 지우기가 잠잠해진 뒤 부른다.
+    var onTrash: (Int) -> Void = { _ in }
 
-    init(adb: Adb, root: String) throws {
-        self.adb = adb
+    init(adb: Adb, root: String, title: String) throws {
+        self.adb = adb; self.root = root
         let manager = FileManager.default
         try manager.createDirectory(at: Self.staging, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         if try !manager.contentsOfDirectory(atPath: Self.staging.path).isEmpty {
@@ -24,71 +35,94 @@ final class Session {
         }
         folder = Self.staging.appendingPathComponent(randomHex(8))
         try manager.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        let serialName = adb.serial.filter { $0.isLetter || $0.isNumber }
-        let parts = PartList(url: Self.support.appendingPathComponent("parts-\(serialName).json"))
+        let parts = PartList(url: Self.support.appendingPathComponent("parts-\(adb.serial.filter { $0.isLetter || $0.isNumber }).json"))
         parts.clean(adb: adb, root: root)
         store = Store(adb: adb, root: root, session: folder, parts: parts)
-        server = try NFSServer(store: store)
+        server = try NFSServer(store: store, title: title)
     }
 
     func start(mount: Bool, hidden: Bool) throws {
         do {
             guard (try? store.freeSpace()) != nil else { throw Failure("휴대폰의 남은 용량을 읽지 못해 연결하지 않았습니다.") }
             server.start()
-            guardPipe = try Mounter.startGuard()
+            guardPipe = try Mounter.startGuard(server.source)
             try "\(getpid())".write(to: Self.pidFile, atomically: true, encoding: .utf8)
             if mount {
-                try Mounter.mount(port: server.port, path: server.exportPath, hidden: hidden)
+                try Mounter.mount(server.source, port: server.port, hidden: hidden)
                 server.closeMounting()
             } else {
-                log("서버만 켰습니다. 포트 \(server.port) 경로 \(server.exportPath)")
+                log("서버만 켰습니다. 포트 \(server.port) 경로 \(server.source.dropFirst("127.0.0.1:".count))")
             }
-            try Control.serve(self)
         } catch {
-            Mounter.forceUnmount()
+            Mounter.forceUnmount(server.source)
             cleanUp()
             throw error
         }
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "tick"))
-        var ejected = false
+        var outside = false
         timer.schedule(deadline: .now(), repeating: 0.5)
         timer.setEventHandler { [self] in
             store.tick()
             // Finder에서 꺼냈으면 남은 전송을 마치고 끝낸다.
-            if mount && !ejected && !Mounter.isMounted {
-                ejected = true
+            if mount && !outside && !Mounter.isMounted(server.source) {
+                outside = true
                 log("볼륨이 밖에서 꺼졌습니다.")
-                Thread.detachNewThread { self.leave(self.stop(force: false)) }
+                Thread.detachNewThread { self.finish(.ejected, self.stop(force: false)) }
             }
         }
         timer.resume()
         self.timer = timer
-        Thread.detachNewThread { [self] in
-            adb.waitUntilDisconnected()
-            store.goOffline() // 기다리던 요청이 모두 바로 오류로 끝난다.
-            log("휴대폰 연결이 끊겼습니다. 볼륨을 꺼냅니다.")
-            sleep(1)
-            leave(stop(force: true))
+        Thread.detachNewThread { [self] in watchPhone() }
+    }
+
+    /// 휴대폰이 연결된 채 얼어붙었는지 본다. 케이블이 빠진 것은 adb 서버가 따로 알려 준다.
+    private func watchPhone() {
+        var sent: UInt64 = 0
+        while !ending.sync({ left }) {
+            if (try? adb.stat(root)) != nil { lock.sync { lastAnswer = Date() } }
+            let now = store.sentBytes
+            if now != sent { sent = now; lock.sync { lastAnswer = Date() } } // 보내는 중이면 살아 있다.
+            if silence > Self.frozenLimit {
+                log("휴대폰이 \(Int(Self.frozenLimit))초 넘게 응답하지 않습니다. 볼륨을 꺼냅니다.")
+                return finish(.frozen, stop(force: true))
+            }
+            if silence < 5 {
+                _ = try? store.freeSpace()
+                if let count = store.trash.settled() { onTrash(count) }
+            }
+            sleep(2)
         }
     }
 
-    func status() -> String { store.status() }
+    private var silence: TimeInterval { lock.sync { -lastAnswer.timeIntervalSinceNow } }
+    var isStalled: Bool { silence > 15 }
 
-    /// 끝났으면 done이 true. 다른 프로그램이 볼륨을 쓰고 있으면 끝내지 않는다.
+    /// 케이블이 빠졌다. 기다리던 요청을 모두 바로 오류로 끝내고 볼륨을 꺼낸다.
+    func disconnected() {
+        guard lock.sync({ defer { unplugged = true }; return !unplugged }) else { return }
+        store.goOffline()
+        log("휴대폰 연결이 끊겼습니다. 볼륨을 꺼냅니다.")
+        Thread.detachNewThread { [self] in
+            sleep(1)
+            finish(.disconnected, stop(force: true))
+        }
+    }
+
+    /// 다른 프로그램이 볼륨을 쓰고 있으면 꺼내지 않고 done이 false인 까닭을 준다. 답을 전한 뒤 `finish`를 불러야 끝난다.
     func stop(force: Bool) -> (done: Bool, message: String) {
         if force {
             store.goOffline() // 정상 종료가 기다리고 있었다면 그것도 함께 끝난다.
-            Mounter.forceUnmount()
+            Mounter.forceUnmount(server.source)
         }
         return ending.sync {
             if let ended { return ended }
-            if let reason = force ? nil : Mounter.unmount() {
-                return (false, "다른 프로그램이 쓰고 있어 꺼내지 못했습니다. 열린 파일과 Finder 창을 닫고 다시 하거나 hafs stop --force를 쓰세요.\n\(reason)")
+            if let reason = force ? nil : Mounter.unmount(server.source) {
+                return (false, "다른 프로그램이 쓰고 있어 꺼내지 못했습니다. 열린 파일과 Finder 창을 닫고 다시 하거나 강제로 꺼내세요(hafs stop --force).\n\(reason)")
             }
             while !store.drain() { usleep(200_000) }
-            let unsent = Mounter.home.appendingPathComponent("hafs/unsent/\(Int(Date().timeIntervalSince1970))")
+            let unsent = Unsent.newFolder(adb.serial)
             let count = store.rescue(to: unsent)
-            var lines = [Mounter.isMounted ? "볼륨을 꺼내지 못했습니다. hafs stop --force를 다시 실행하세요." : "볼륨을 꺼냈습니다."]
+            var lines = [Mounter.isMounted(server.source) ? "볼륨을 꺼내지 못했습니다. hafs stop --force를 다시 실행하세요." : "볼륨을 꺼냈습니다."]
             lines.append(count == 0 ? "휴대폰에 보내지 못한 파일은 없습니다. 케이블을 뽑아도 됩니다."
                                     : "휴대폰에 보내지 못한 파일 \(count)개를 맥에 남겼습니다: \(unsent.path)")
             let result = (true, lines.joined(separator: "\n"))
@@ -97,69 +131,40 @@ final class Session {
         }
     }
 
-    func leave(_ result: (done: Bool, message: String)) {
+    func finish(_ end: End, _ result: (done: Bool, message: String)) {
         guard result.done else { return log(result.message) }
-        ending.lock() // 풀지 않는다. 여러 길로 함께 끝나도 뒷정리는 한 번만 한다.
+        guard ending.sync({ defer { left = true }; return !left }) else { return }
         log(result.message)
-        usleep(300_000) // stop을 부른 터미널에 답이 전해질 틈
         cleanUp()
-        exit(0)
+        onEnd(end, result.message)
     }
 
     private func cleanUp() {
-        for url in [folder, Self.pidFile, Control.path] { try? FileManager.default.removeItem(at: url) }
-        if !Mounter.isMounted { rmdir(Mounter.point) }
+        timer?.cancel()
+        store.goOffline()
+        server.stop()
+        guardPipe = nil // 파이프가 닫히면 감시 프로세스도 끝난다.
+        for url in [folder, Self.pidFile] { try? FileManager.default.removeItem(at: url) }
+        if !Mounter.isMounted() { rmdir(Mounter.point) }
     }
 }
 
-/// 다른 터미널의 status와 stop을 받는 통로. 본인만 열 수 있는 폴더에 둔다.
-enum Control {
-    static let path = Session.support.appendingPathComponent("control.sock")
+/// 휴대폰에 보내지 못해 맥에 남긴 파일. 다른 휴대폰에 보내지 않도록 폴더 이름에 기기 번호를 적는다.
+enum Unsent {
+    static let folder = Mounter.home.appendingPathComponent("hafs/unsent")
 
-    private static func withAddress(_ body: (UnsafePointer<sockaddr>, socklen_t) -> Int32) -> Int32 {
-        var address = sockaddr_un()
-        address.sun_family = sa_family_t(AF_UNIX)
-        guard path.path.utf8.count < MemoryLayout.size(ofValue: address.sun_path) else { return -1 }
-        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: path.path.utf8) }
-        return withUnsafePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { body($0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
-        }
+    private static func suffix(_ serial: String) -> String { "-" + serial.filter { $0.isLetter || $0.isNumber } }
+
+    static func newFolder(_ serial: String) -> URL {
+        folder.appendingPathComponent("\(Int(Date().timeIntervalSince1970))\(suffix(serial))")
     }
 
-    static func serve(_ session: Session) throws {
-        unlink(path.path)
-        let listener = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard withAddress({ bind(listener, $0, $1) }) == 0, listen(listener, 4) == 0 else { throw Failure("제어 통로를 열지 못했습니다.") }
-        Thread.detachNewThread {
-            while true {
-                let fd = accept(listener, nil, nil)
-                guard fd >= 0 else { continue }
-                Thread.detachNewThread { answer(Socket(fd: fd), session) }
-            }
+    static func files(_ serial: String) -> [(file: URL, relative: String)] {
+        let names = ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).filter { $0.hasSuffix(suffix(serial)) }.sorted()
+        return names.flatMap { name -> [(URL, String)] in
+            let base = folder.appendingPathComponent(name)
+            let paths = FileManager.default.enumerator(atPath: base.path)?.compactMap { $0 as? String } ?? []
+            return paths.filter { !Store.isJunk(($0 as NSString).lastPathComponent) && !isDirectory(base.appendingPathComponent($0).path) }.map { (base.appendingPathComponent($0), $0) }
         }
-    }
-
-    private static func answer(_ socket: Socket, _ session: Session) {
-        socket.setTimeout(5)
-        let command = String(decoding: socket.readToEnd(), as: UTF8.self)
-        guard command.hasPrefix("stop") else {
-            try? socket.write(Data(session.status().utf8))
-            return
-        }
-        let result = session.stop(force: command == "stop force")
-        try? socket.write(Data(result.message.utf8))
-        socket.abort()
-        session.leave(result)
-    }
-
-    /// 켜져 있지 않거나 제한 시간 안에 답이 없으면 nil
-    static func send(_ command: String, timeout: Int) -> String? {
-        let connection = Socket(fd: socket(AF_UNIX, SOCK_STREAM, 0))
-        guard withAddress({ connect(connection.fd, $0, $1) }) == 0 else { return nil }
-        connection.setTimeout(timeout)
-        try? connection.write(Data(command.utf8))
-        shutdown(connection.fd, SHUT_WR)
-        let reply = connection.readToEnd()
-        return reply.isEmpty ? nil : String(decoding: reply, as: UTF8.self)
     }
 }

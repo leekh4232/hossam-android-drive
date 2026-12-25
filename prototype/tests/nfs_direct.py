@@ -160,7 +160,7 @@ log = open("/tmp/hafs-direct.log", "w+")
 server = subprocess.Popen([HAFS, "start", "--serial", SERIAL, "--test-folder", FOLDER, "--no-mount"], stdout=log, stderr=log)
 try:
     for _ in range(100):
-        log.seek(0); found = re.search(r"포트 (\d+) 경로 (\S+)", log.read())
+        log.seek(0); found = re.search(r"포트 (\d+) 경로 (.+)", log.read())
         if found or server.poll() is not None: break
         time.sleep(0.1)
     if not found:

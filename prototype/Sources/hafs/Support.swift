@@ -96,7 +96,7 @@ final class Socket {
         var done = 0
         try data.withUnsafeBytes { buffer in
             while done < data.count {
-                let n = send(fd, buffer.baseAddress! + done, data.count - done, 0)
+                let n = Darwin.send(fd, buffer.baseAddress! + done, data.count - done, 0)
                 if n < 0 && errno == EINTR { continue }
                 guard n > 0 else { throw Failure("보내기 실패: \(String(cString: strerror(errno)))") }
                 done += n
@@ -110,6 +110,7 @@ final class LocalFile {
     let fd: Int32
     private(set) var url: URL
     private var keep = false
+    var isKept: Bool { keep }
 
     init(in directory: URL, prefix: String = "") throws {
         url = directory.appendingPathComponent(prefix + randomHex(12))
@@ -212,7 +213,7 @@ final class Jobs {
 
     init() { queue.maxConcurrentOperationCount = 8 }
 
-    func run<T>(_ key: String, _ body: @escaping () throws -> T) throws -> T {
+    func run<T>(_ key: String, patience: TimeInterval = Jobs.patience, _ body: @escaping () throws -> T) throws -> T {
         let job: Job = lock.sync {
             jobs = jobs.filter { $0.value.finishedAt.map { $0.timeIntervalSinceNow > -90 } ?? true }
             if let job = jobs[key] { return job }
@@ -226,7 +227,7 @@ final class Jobs {
             }
             return job
         }
-        guard job.group.wait(timeout: .now() + Self.patience) == .success else { throw NFSStatus.jukebox }
+        guard job.group.wait(timeout: .now() + patience) == .success else { throw NFSStatus.jukebox }
         let result: Result<Any, Error> = lock.sync {
             if jobs[key] === job { jobs[key] = nil }
             return job.result!

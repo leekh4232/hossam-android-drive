@@ -50,6 +50,7 @@ final class Node {
     var loadedAt = Date.distantPast
     var lifetime: TimeInterval = 5
     var changes = 0
+    var changedAt = Date.distantPast // 맥 쪽에서 마지막으로 바꾼 때
 
     init(id: UInt64, name: String, parent: Node?, isDirectory: Bool) {
         self.id = id; self.name = name; self.parent = parent; self.isDirectory = isDirectory
@@ -77,6 +78,7 @@ final class Node {
     /// 폴더 시각이 바뀌어야 맥이 목록을 다시 읽는다.
     func touch() {
         changes += 1
+        changedAt = Date()
         mtime = max(Date(), mtime.addingTimeInterval(0.001))
     }
 }
@@ -136,23 +138,35 @@ final class Store {
     let session: URL
     let rootNode: Node
     private let lock = NSRecursiveLock()
-    private let phoneLock = NSLock()
+    private let phoneLock = SharedLock()
     private let jobs = Jobs()
     private let uploads = OperationQueue()
     private let downloads = OperationQueue()
     private let parts: PartList
+    let trash: Trash
+    private let flusher: Flusher
     private var nodes: [UInt64: Node] = [:]
     private var nextID: UInt64 = 10
     private var offline = false
     private var draining = false
     private var savedCount = 0
+    private(set) var sentBytes: UInt64 = 0 // 늘어나는지만 본다. 휴대폰이 살아 있다는 표시다.
+    // 전송 화면에 보이는 묶음. 보낼 것이 없다가 새로 생기면 처음부터 다시 센다.
+    private var idle = true
+    private var batchCount = 0
+    private var batchBytes: UInt64 = 0
+    private var recent: [Transfer] = []
+    /// 묶음을 모두 저장했을 때 파일 수와 함께 부른다.
+    var onSaved: (Int) -> Void = { _ in }
 
     init(adb: Adb, root: String, session: URL, parts: PartList) {
         self.adb = adb; self.root = root; self.session = session; self.parts = parts
+        trash = Trash(adb: adb, root: root)
+        flusher = Flusher(adb: adb)
         rootNode = Node(id: 3, name: "", parent: nil, isDirectory: true)
         rootNode.onPhone = true
         nodes[rootNode.id] = rootNode
-        uploads.maxConcurrentOperationCount = 4 // 작은 파일이 많을 때 한 개씩 보내면 확인을 기다리는 시간이 대부분이다.
+        uploads.maxConcurrentOperationCount = 8 // 작은 파일이 많을 때 한 개씩 보내면 확인을 기다리는 시간이 대부분이다.
         downloads.maxConcurrentOperationCount = 3
     }
 
@@ -230,12 +244,19 @@ final class Store {
             if dir.removed { throw NFSStatus.stale }
             return dir.children != nil
         }
-        if known && lock.sync({ dir.loadedAt.timeIntervalSinceNow > -dir.lifetime }) { return }
-        do { try fetch(dir) } catch NFSStatus.jukebox where known {} // 새 목록이 늦으면 아는 목록으로 답한다.
+        guard known else { return try fetch(dir) }
+        let fresh = lock.sync { () -> Bool in
+            let age = -dir.loadedAt.timeIntervalSinceNow
+            // 우리가 바꾸는 중인 폴더는 새 목록이 도착할 때마다 이미 옛것이라, 파일마다 목록을 기다리게 된다. 잠시 미룬다.
+            return age < dir.lifetime || (age < 30 && dir.changedAt.timeIntervalSinceNow > -3)
+        }
+        if fresh { return }
+        // 새 목록이 늦으면 아는 목록으로 답하고, 다음 요청들도 잠시 기다리지 않게 한다.
+        do { try fetch(dir, patience: 1) } catch NFSStatus.jukebox { lock.sync { dir.loadedAt = Date() } }
     }
 
-    private func fetch(_ dir: Node) throws {
-        try jobs.run("list \(dir.id)") { [self] in
+    private func fetch(_ dir: Node, patience: TimeInterval = Jobs.patience) throws {
+        try jobs.run("list \(dir.id)", patience: patience) { [self] in
             for attempt in 1...3 {
                 let (path, changes) = lock.sync { (self.path(dir), dir.changes) }
                 let start = Date()
@@ -454,6 +475,12 @@ final class Store {
         try jobs.run("remove \(dir.id) \(name)") { [self] in
             let node = try lookup(dir, name)
             guard node.isDirectory == directory else { throw directory ? NFSStatus.notdir : NFSStatus.isdir }
+            // macOS는 파일마다 ._ 파일을 만들었다 지운다. 보낼 일이 없는 파일이므로 휴대폰 작업이 끝나기를 기다리지 않는다.
+            let local = lock.sync { () -> Bool in
+                if node.localOnly { forget(node) }
+                return node.localOnly
+            }
+            if local { return }
             if directory { try load(node) }
             try phoneLock.sync {
                 let path = try lock.sync { () -> String? in
@@ -462,8 +489,13 @@ final class Store {
                 }
                 if let path {
                     let quoted = Adb.quote(path)
-                    // 폴더에는 방금 취소한 전송의 임시 파일이 남아 있을 수 있다.
-                    try phone { try adb.shell(directory ? "rm -f -- \(quoted)/\(Self.ownPrefix)*.part; rmdir -- \(quoted)" : "rm -f -- \(quoted)") }
+                    try phone {
+                        if directory {
+                            // 폴더에는 방금 취소한 전송의 임시 파일이나, 목록에서 숨긴 맥 전용 파일이 남아 있을 수 있다.
+                            try adb.shell("rm -f -- \(quoted)/\(Self.ownPrefix)*.part \(quoted)/.DS_Store \(quoted)/._*; rmdir -- \(quoted)")
+                            trash.rememberFolder(path)
+                        } else { try trash.take(path) }
+                    }
                 }
                 lock.sync { forget(node) }
             }
@@ -519,13 +551,21 @@ final class Store {
     func tick() {
         lock.sync {
             guard !offline else { return }
+            var waiting = false
+            defer {
+                if waiting && idle { (batchCount, batchBytes, recent) = (0, 0, []) }
+                if !waiting && !idle && batchCount > 0 { onSaved(batchCount) }
+                idle = !waiting
+            }
             for node in nodes.values {
                 if let download = node.download, download.idle { node.download = nil }
-                guard let staged = node.staged, !node.localOnly, !staged.uploading, staged.failure == nil else { continue }
+                guard let staged = node.staged, !node.localOnly else { continue }
+                if staged.dirty { waiting = true }
+                guard !staged.uploading, staged.failure == nil else { continue }
                 let quiet = -staged.lastWrite.timeIntervalSinceNow
                 if !staged.dirty {
                     if quiet > 60 { node.staged = nil }
-                } else if draining || (staged.committed && quiet > 1.5) || quiet > 20 {
+                } else if draining || (staged.committed && quiet > 1.5) || quiet > (staged.file.size == 0 ? 4 : 20) { // 빈 파일에는 COMMIT이 오지 않는다.
                     staged.uploading = true
                     uploads.addOperation { self.upload(node, staged) }
                 }
@@ -540,7 +580,7 @@ final class Store {
         let part = "\(folder)/\(Self.ownPrefix)\(randomHex(8)).part"
         func check() throws {
             try lock.sync {
-                if node.removed || node.localOnly || staged.version != version || path(node.parent) != folder { throw Changed() }
+                if node.removed || node.localOnly || node.staged !== staged || staged.version != version || path(node.parent) != folder { throw Changed() }
             }
         }
         do {
@@ -548,21 +588,20 @@ final class Store {
             hafs.log("보내는 중: \(name) (\(sizeText(size)))")
             parts.add(part)
             try adb.send(size: size, to: part, mtime: mtime.phoneTime, read: staged.file.read) { sent in
-                lock.sync { staged.sent = sent }
+                lock.sync { staged.sent = sent; sentBytes += 1 }
                 try check()
             }
-            guard try adb.stat(part)?.size == size else { throw Failure("휴대폰에 도착한 크기가 다름") }
-            let final = try phoneLock.sync {
+            let final = try phoneLock.shared {
                 try check()
                 let (final, replacing) = lock.sync { (path(node), node.onPhone) }
-                try adb.move(part, to: final, replacing: replacing)
-                lock.sync { node.onPhone = true; node.parent.changes += 1 } // 이름을 바꾸기 전에 읽은 목록을 버리게 한다.
+                try adb.move(part, to: final, replacing: replacing, size: size)
+                lock.sync { node.onPhone = true; node.parent.changes += 1; node.parent.changedAt = Date() } // 이름을 바꾸기 전에 읽은 목록을 버리게 한다.
                 return final
             }
             parts.remove(part)
             let latest = lock.sync { node.mtime }
             if latest != mtime { touch(final, latest) } // 보내는 동안 맥이 시각만 고친 경우
-            try adb.shell("sync", timeout: 120) // 휴대폰의 메모리에만 있던 내용까지 저장 장치에 쓴다.
+            try flusher.flush()
             guard try adb.stat(final)?.size == size else { throw Failure("저장한 뒤 다시 확인하지 못함") }
             lock.sync {
                 staged.uploading = false
@@ -571,6 +610,10 @@ final class Store {
                 node.mtime = Date(timeIntervalSince1970: latest.timeIntervalSince1970.rounded(.down))
                 node.staged = nil
                 savedCount += 1
+                batchCount += 1
+                batchBytes += size
+                recent.insert(Transfer(id: "\(node.id)", name: name, state: .done, done: size, size: size), at: 0)
+                if recent.count > Self.shown { recent.removeLast() }
                 hafs.log("휴대폰 저장 완료: \(final) (\(sizeText(size)))")
             }
         } catch {
@@ -580,7 +623,7 @@ final class Store {
             lock.sync {
                 staged.uploading = false
                 staged.sent = 0
-                if error is Changed || node.removed { return }
+                if error is Changed || node.removed || node.staged !== staged { return }
                 staged.attempts += 1
                 hafs.log("보내기 실패(\(staged.attempts)번째): \(name): \(error)")
                 if staged.attempts >= 3 { staged.failure = "\(error)" }
@@ -590,7 +633,49 @@ final class Store {
 
     // MARK: 상태와 마무리
 
-    private var unsent: [Node] { nodes.values.filter { $0.staged?.dirty == true && !$0.localOnly } }
+    private static let shown = 50 // 화면에 보일 줄의 수
+    private var unsent: [Node] { nodes.values.filter { $0.staged?.dirty == true && !$0.localOnly }.sorted { $0.id < $1.id } }
+
+    /// 화면에 보일 전송. 파일이 아주 많아도 앞부분만 보내고 수는 따로 센다.
+    var progress: Progress {
+        lock.sync {
+            let waiting = unsent
+            var total = batchBytes, done = batchBytes
+            let items = waiting.map { node -> Transfer in
+                let staged = node.staged!, size = staged.file.size
+                total += size
+                done += staged.sent
+                return Transfer(id: "\(node.id)", name: node.name, state: staged.failure != nil ? .fail : staged.uploading ? .run : .wait, done: staged.sent, size: size, note: staged.failure)
+            }
+            let order: [Transfer.State] = [.fail, .run, .wait]
+            let first = order.flatMap { state in items.filter { $0.state == state } }.prefix(Self.shown)
+            return Progress(items: first + recent, waiting: items.count, failed: items.count { $0.state == .fail }, finished: batchCount,
+                            fraction: total == 0 ? (items.isEmpty ? 1 : 0) : Double(done) / Double(total))
+        }
+    }
+
+    func retryFailed() {
+        lock.sync { unsent.forEach { $0.staged!.failure = nil; $0.staged!.attempts = 0 } }
+    }
+
+    /// 전송을 취소한다. Finder에서 「옮기기」를 한 파일은 맥에 원본이 없으므로 버리지 않고 `folder`에 남긴다.
+    func cancel(movingTo folder: URL) -> Int {
+        lock.sync {
+            let count = rescue(to: folder)
+            for node in unsent where node.staged!.file.isKept {
+                if node.onPhone { node.staged = nil; node.download = nil } else { forget(node) }
+                node.parent.loadedAt = .distantPast
+            }
+            return count
+        }
+    }
+
+    /// 볼륨을 거치지 않고 휴대폰을 바꾼 뒤, 아는 목록을 다시 읽게 한다.
+    func reload() {
+        lock.sync {
+            for node in nodes.values where node.isDirectory { node.loadedAt = .distantPast; node.changes += 1; node.changedAt = .distantPast }
+        }
+    }
 
     /// 볼륨을 꺼낸 뒤 남은 전송을 마저 한다. 더 할 것이 없으면 true
     func drain() -> Bool {
@@ -607,7 +692,7 @@ final class Store {
 
     func status() -> String {
         lock.sync {
-            let waiting = unsent.sorted { $0.id < $1.id }.map { node -> String in
+            let waiting = unsent.map { node -> String in
                 let staged = node.staged!
                 let state = staged.failure.map { "실패: \($0)" } ?? (staged.uploading ? "\(sizeText(staged.sent)) / \(sizeText(staged.file.size))" : "기다리는 중")
                 return "  \(node.name)  \(state)"
@@ -634,16 +719,76 @@ final class Store {
 
     struct Space { let total: UInt64, available: UInt64 }
     private var space: (at: Date, value: Space)?
+    var knownSpace: Space? { lock.sync { space?.value } }
 
     func freeSpace() throws -> Space {
-        if let space = lock.sync({ space }), space.at.timeIntervalSinceNow > -10 { return space.value }
-        return try jobs.run("space") { [self] in
+        guard let known = lock.sync({ space }) else { return try readSpace() }
+        if known.at.timeIntervalSinceNow > -10 { return known.value }
+        do { return try readSpace(patience: 1) } catch NFSStatus.jukebox {
+            lock.sync { space = (Date(), known.value) } // 휴대폰이 늦으면 아는 값으로 답한다.
+            return known.value
+        }
+    }
+
+    private func readSpace(patience: TimeInterval = Jobs.patience) throws -> Space {
+        try jobs.run("space", patience: patience) { [self] in
             let text = try phone { try adb.shell("stat -f -c '%S %b %a' -- \(Adb.quote(root))") }
             let numbers = text.split(whereSeparator: \.isWhitespace).compactMap { UInt64($0) }
             guard numbers.count == 3 else { hafs.log("남은 용량을 읽지 못함: \(text)"); throw NFSStatus.io }
             let value = Space(total: numbers[0] * numbers[1], available: numbers[0] * numbers[2])
             lock.sync { space = (Date(), value) }
             return value
+        }
+    }
+}
+
+/// 전송끼리는 함께 쥐고(`shared`), 이름 바꾸기와 지우기는 혼자 쥔다(`sync`).
+final class SharedLock {
+    private let lock = UnsafeMutablePointer<pthread_rwlock_t>.allocate(capacity: 1)
+    init() { pthread_rwlock_init(lock, nil) }
+    deinit { pthread_rwlock_destroy(lock); lock.deallocate() }
+
+    func sync<T>(_ body: () throws -> T) rethrows -> T {
+        pthread_rwlock_wrlock(lock); defer { pthread_rwlock_unlock(lock) }
+        return try body()
+    }
+    func shared<T>(_ body: () throws -> T) rethrows -> T {
+        pthread_rwlock_rdlock(lock); defer { pthread_rwlock_unlock(lock) }
+        return try body()
+    }
+}
+
+/// 화면의 전송 한 줄
+struct Transfer: Codable, Equatable, Identifiable {
+    enum State: String, Codable { case wait, run, done, fail }
+    let id, name: String
+    var state: State
+    var done, size: UInt64
+    var note: String?
+    var who = "나"
+}
+
+struct Progress: Codable, Equatable {
+    var items: [Transfer] = []
+    var waiting = 0, failed = 0, finished = 0
+    var fraction = 1.0
+}
+
+/// 휴대폰의 메모리에만 있던 내용까지 저장 장치에 쓴다. 여러 전송이 한꺼번에 기다리면 한 번으로 함께 끝낸다.
+final class Flusher {
+    private let adb: Adb
+    private let lock = NSLock(), running = NSLock()
+    private var asked = 0, finished = 0
+
+    init(adb: Adb) { self.adb = adb }
+
+    func flush() throws {
+        let mine = lock.sync { asked += 1; return asked }
+        try running.sync {
+            guard finished < mine else { return }
+            let covered = lock.sync { asked } // 지금까지 부른 쪽은 모두 이름 바꾸기를 마친 뒤다.
+            try adb.shell("sync", timeout: 120)
+            finished = covered
         }
     }
 }
@@ -656,7 +801,7 @@ final class PartList {
 
     init(url: URL) {
         self.url = url
-        paths = (try? JSONDecoder().decode([String].self, from: Data(contentsOf: url))) ?? []
+        paths = (try? JSONDecoder.standard.decode([String].self, from: Data(contentsOf: url))) ?? []
     }
 
     func add(_ path: String) { lock.sync { paths.append(path); save() } }

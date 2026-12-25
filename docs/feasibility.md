@@ -7,7 +7,7 @@
 주인이 시안 B(Finder 병합 + 작은 창)를 골랐고, Xcode 없이 만들기로 했다. File Provider와 FSKit 확장은 Xcode와 서명이 필요하고 macFUSE는 별도 설치가 필요해 쓰지 않는다. 앱이 맥 안에서만 열리는 NFS 서버를 띄우고, 맥이 그 서버를 사용자 폴더에 마운트한다. 휴대폰과는 USB 디버깅을 이용해 ADB로 통신한다.
 
 - 결정한 조합: 로컬 NFS 서버 + ADB, 언어는 Swift
-- 현재 상태: [시제품](../prototype/README.md)의 에뮬레이터 [시험](prototype-result.md) 통과, [실제 휴대폰 시험](prototype-test.md) 남음
+- 현재 상태: 시안 B의 작은 창이 있는 [앱 시제품](../prototype/README.md)의 에뮬레이터 [시험](prototype-result.md) 통과, [실제 휴대폰 시험](prototype-test.md) 남음
 - Finder 병합이 막힐 때의 대안: 시안 C의 독립 앱 + ADB
 - 가장 큰 위험: 케이블이 빠질 때 Finder의 멈춤, 그리고 Finder의 복사 완료와 휴대폰의 저장 완료가 다른 시점이라는 점
 
@@ -146,7 +146,7 @@ USB 디버깅 없이 쓸 수 있다는 점이 가장 큰 장점이다. 안드로
 
 ## AI 제어 설계
 
-Hossam Repo Sync와 Hossam SoriAmp처럼 앱 실행 파일에 `mcp` 명령을 두고, AI 프로그램이 이를 실행하는 방식으로 맞춘다. 시제품에 명령줄과 MCP를 넣었고 둘은 같은 코드를 부른다. 사용자의 AI 프로그램에는 아직 등록하지 않았다.
+Hossam Repo Sync와 Hossam SoriAmp처럼 앱 실행 파일에 `mcp` 명령을 두고, AI 프로그램이 이를 실행하는 방식으로 맞춘다. 시제품에 명령줄과 MCP를 넣었고 둘은 같은 코드를 부른다. 앱이 켜져 있으면 앱의 연결을 함께 쓴다. 사용자의 AI 프로그램에는 아직 등록하지 않았다.
 
 | 일 | MCP 도구 | 명령줄 | 확인 |
 | --- | --- | --- | --- |
@@ -156,16 +156,18 @@ Hossam Repo Sync와 Hossam SoriAmp처럼 앱 실행 파일에 `mcp` 명령을 �
 | 가져오기 | `hafs_pull` | `pull <경로>... <맥 폴더>` | 덮어쓸 때 `overwrite` |
 | 이름 바꾸기와 옮기기 | `hafs_move` | `mv <경로> <새 경로>` | 없음, 덮어쓰기 거절 |
 | 새 폴더 | `hafs_make_folder` | `mkdir <폴더>` | 없음 |
-| 삭제 | `hafs_delete` | `rm <경로>...` | 항상 `confirm` |
+| 삭제(보관함으로) | `hafs_delete` | `rm <경로>...` | 항상 `confirm`, AI는 앱에서 사람이 확인 |
+| 보관함 보기 | `hafs_list_deleted` | `trash` | 없음 |
+| 되돌리기 | `hafs_restore` | `restore <묶음>` | 없음, 덮어쓰기 거절 |
 | Finder 볼륨 상태 | `hafs_volume_status` | `status` | 없음 |
 
 - 명령줄 관례: 기계가 읽는 `--json`, 묻느라 멈추지 않는 실행, 결과별 종료 코드
 - 이름이 겹칠 때: 기본은 덮어쓰지 않고 이유 반환
-- 확인이 필요할 때: 시제품은 지울 대상과 파일 수를 알려 주고 멈춤. 본개발은 앱에 확인 화면을 띄우고 AI에는 승인 대기 상태 반환
+- 확인이 필요할 때: 지울 대상과 파일 수를 알려 주고 멈춤. AI의 삭제와 덮어쓰기는 앱에 확인 화면을 띄우고 답할 때까지 대기
 - 취소나 무응답: 삭제와 덮어쓰기 실행 안 함
 - 도구 표시: 읽기 전용과 되돌릴 수 없는 작업을 MCP 주석으로 구분
 
-Repo Sync의 이력 초기화는 AI가 `confirm: true`를 넘기면 실행된다. 시제품의 삭제도 지금은 같은 방식이라 AI가 스스로 확인할 수 있다. 본개발에서는 사람이 앱 화면에서 누르는 방식으로 더 엄격하게 둔다. 단, 셸을 쓸 수 있는 AI가 adb를 직접 실행하면 이 확인을 거치지 않는다.
+Repo Sync의 이력 초기화는 AI가 `confirm: true`를 넘기면 실행된다. 이 앱은 사람이 화면에서 눌러야 하므로 더 엄격하고, 앱이 꺼져 있으면 거절한다. 단, 셸을 쓸 수 있는 AI가 `hafs rm --confirm`이나 adb를 직접 실행하면 이 확인을 거치지 않는다.
 
 ## 결정한 방식
 

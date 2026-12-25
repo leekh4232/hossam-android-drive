@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""명령줄과 MCP 시험. 마운트하지 않는다.
+"""명령줄과 MCP 시험.
 
-사용법: python3 -I tests/commands.py <기기 번호>
+사용법: python3 -I tests/commands.py <기기 번호> [app]
+app을 붙이면 앱을 켜 두고 같은 시험을 앱의 연결로 한다. 붙이지 않으면 마운트하지 않는다.
 """
-import json, os, subprocess, sys, tempfile, unicodedata
+import json, os, subprocess, sys, tempfile, time, unicodedata
 
 SERIAL = sys.argv[1]
+APP = "app" in sys.argv[2:]
 HERE = os.path.dirname(os.path.abspath(__file__))
 HAFS = os.path.join(HERE, "../.build/release/hafs")
 ADB = os.path.expanduser("~/Library/Android/sdk/platform-tools/adb")
@@ -62,7 +64,16 @@ def command_line():
     code, out = cli("rm", "ABC.txt"); check("rm 확인 없으면 거절", code == 3 and "ABC.txt" in shell(f"ls {ROOT}"), out)
     code, out = cli("rm", "보냄", "--confirm"); check("rm 폴더는 recursive 필요", code == 1 and "보냄" in shell(f"ls {ROOT}"), out)
     code, out = cli("rm", "", "--confirm", "--recursive"); check("rm 맨 위 폴더 거절", code == 1, out)
-    code, out = cli("rm", "ABC.txt", "보냄", "--confirm", "--recursive"); check("rm", code == 0 and out["files"] == 6 and "보냄" not in shell(f"ls {ROOT}"), out)
+    code, out = cli("rm", "ABC.txt", "보냄", "--confirm", "--recursive"); check("rm", code == 0 and out["files"] == 6 and out["restorable"] and "보냄" not in shell(f"ls {ROOT}"), out)
+    code, out = cli("trash"); check("trash", code == 0 and out[0]["files"] + (out[1]["files"] if len(out) > 1 else 0) == 6, out)
+    cli("mkdir", "보냄"); cli("push", mac("다른/한글.txt", b"other"), "보냄")
+    results = [cli("restore", b["id"])[1] for b in out]; kept = [k for r in results for k in r["kept"]]
+    check("restore 같은 이름은 남기고 되돌림", kept == ["보냄/한글.txt"] and shell(f"cat {ROOT}/보냄/한글.txt") == "other" and "곳.bin" in shell(f"ls {ROOT}/보냄/깊은") and "ABC.txt" in shell(f"ls {ROOT}"), results)
+    code, out = cli("trash"); check("남긴 것만 보관함에 있음", len(out) == 1 and out[0]["files"] == 1, out)
+    code, out = cli("restore", "../보냄"); check("restore 틀린 묶음 거절", code == 1, out)
+    code, out = cli("empty"); check("empty 확인 없으면 거절", code == 3, out)
+    code, out = cli("empty", "--confirm"); check("empty", code == 0 and cli("trash")[1] == [] and "보냄" in shell(f"ls {ROOT}"), out)
+    cli("rm", "ABC.txt", "보냄", "--confirm", "--recursive")
     code, out = cli("rm", "--confirm", "--", "-rf"); check("rm 줄표로 시작하는 이름", code == 0 and "-rf" not in shell(f"ls {ROOT}"), out)
     check("잘못된 옵션", cli("ls", "--nope")[0] == 2)
 
@@ -84,7 +95,7 @@ def mcp():
     check("initialize(이전 판)", r["protocolVersion"] == "2025-06-18")
     server.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
     tools = ask("tools/list")["result"]["tools"]; schemas = {t["name"]: t for t in tools}
-    check("tools/list", len(tools) == 8 and all(t["inputSchema"]["type"] == t["outputSchema"]["type"] == "object" for t in tools))
+    check("tools/list", len(tools) == 10 and all(t["inputSchema"]["type"] == t["outputSchema"]["type"] == "object" for t in tools))
     check("도구 표시", schemas["hafs_list_files"]["annotations"]["readOnlyHint"] and schemas["hafs_delete"]["annotations"]["destructiveHint"])
     check("모르는 도구", ask("tools/call", {"name": "x"})["error"]["code"] == -32602)
     check("모르는 method", ask("nope")["error"]["code"] == -32601)
@@ -99,7 +110,14 @@ def mcp():
     os.mkdir(f"{WORK}/엠시피"); r = tool("hafs_pull", phone_paths=["mcp 폴더"], mac_folder=f"{WORK}/엠시피"); check("hafs_pull", open(f"{WORK}/엠시피/mcp 폴더/엠시피.txt").read() == "mcp", r)
     r = tool("hafs_delete", paths=["mcp 폴더"], recursive=True); check("hafs_delete 확인 없으면 안 지움", r["isError"] and "파일 1개" in r["content"][0]["text"] and "mcp" in shell(f"ls {ROOT}"), r)
     r = tool("hafs_delete", paths=["mcp 폴더"], recursive=True, confirm="true"); check("hafs_delete 글자 true 거절", r["isError"] and "mcp" in shell(f"ls {ROOT}"), r)
-    r = tool("hafs_delete", modern=False, paths=["mcp 폴더"], recursive=True, confirm=True); check("hafs_delete", not r["isError"] and "mcp" not in shell(f"ls {ROOT}"), r)
+    r = tool("hafs_delete", modern=False, paths=["mcp 폴더"], recursive=True, confirm=True)
+    if APP:
+        check("hafs_delete", not r["isError"] and "mcp" not in shell(f"ls {ROOT}"), r)
+        r = tool("hafs_list_deleted"); batch = r["structuredContent"]["batches"][0]; check("hafs_list_deleted", batch["title"] == "엠시피.txt", r)
+        r = tool("hafs_restore", id=batch["id"]); check("hafs_restore", r["structuredContent"]["restored"] and "엠시피" in shell(f"ls '{ROOT}/mcp 폴더'"), r)
+        path = mac("엠시피.txt", b"mcp2"); r = tool("hafs_push", mac_paths=[path], phone_folder="mcp 폴더", overwrite=True); check("hafs_push 덮어쓰기 확인받음", not r["isError"] and shell(f"cat '{ROOT}/mcp 폴더/엠시피.txt'") == "mcp2", r)
+    else:
+        check("앱 없이는 삭제 거절", r["isError"] and "앱을 켜고" in r["content"][0]["text"] and "mcp" in shell(f"ls {ROOT}"), r)
     r = tool("hafs_volume_status"); check("hafs_volume_status", r["structuredContent"]["connected"] in (True, False), r)
     server.stdin.write("깨진 줄\n"); server.stdin.flush(); check("깨진 JSON", json.loads(server.stdout.readline())["error"]["code"] == -32700)
     big = mac("큰.bin", os.urandom(100_000_000))
@@ -111,10 +129,23 @@ def mcp():
     check("큰 파일 크기", shell(f"stat -c %s {ROOT}/큰.bin").strip() == "100000000"); check("서버 종료", server.returncode == 0)
 
 
+def status(): return json.loads(subprocess.run([HAFS, "status", "--json"], capture_output=True, text=True, timeout=10).stdout)
+
+app = None
+if APP:
+    app = subprocess.Popen([HAFS, "app", "--serial", SERIAL, "--test-folder", FOLDER, "--adb", "/none", "--hidden", "--test-answer", "yes"], stderr=open("/tmp/hafs-app.log", "w"))
+    for _ in range(60):
+        time.sleep(0.25)
+        if status()["phase"] == "connected": break
 try:
+    if APP: check("앱이 저절로 연결", status()["phase"] == "connected", status().get("problem"))
     command_line(); mcp()
+    if APP:
+        texts = [a["who"] + a["text"] for a in status()["activity"]]
+        check("앱에 AI가 한 일이 남음", "AI지운 것 되돌리기 완료" in texts and any(t.startswith("명령push") for t in texts), texts[:5])
     check("휴대폰에 임시 파일 없음", not shell(f"find {ROOT} -name '.hafs-*.part'").strip())
 finally:
+    if app: app.terminate(); check("앱 정상 종료", app.wait(30) == 0)
     shell(f"[ -e {ROOT}/.hafs-test ] && rm -r {ROOT}")
     subprocess.run(["/bin/rm", "-r", WORK]) # 이 시험이 방금 만든 임시 폴더
 print(f"\n통과 {passed}, 실패 {failed}")

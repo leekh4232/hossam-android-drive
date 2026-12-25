@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """실제로 마운트해서 하는 시험. 감시 프로세스(watchdog.sh)를 함께 켠다.
 
-사용법: python3 -I tests/mounted.py <기기 번호> <basic|big|folder|cut|crash|orphan|freeze|replug|finder|finder-cut|soak> [크기 MB, soak는 초] [--visible]
+사용법: python3 -I tests/mounted.py <기기 번호> <basic|big|folder|cut|crash|orphan|guard|freeze|replug|finder|finder-cut|soak> [크기 MB, soak는 초] [--visible]
 기기에는 새로 만드는 시험 폴더만 쓴다. cut과 freeze는 에뮬레이터를 끄거나 멈추므로 에뮬레이터에서만 돈다.
 """
 import glob, hashlib, os, re, signal, subprocess, sys, tempfile, threading, time, unicodedata
@@ -184,8 +184,9 @@ def crash():
 
 
 def freeze():
+    """연결된 채 얼어붙은 휴대폰. 아무것도 하지 않아도 60초 남짓 뒤 스스로 꺼내야 한다."""
     pid = emulator()
-    try: rescued(interrupted(lambda: (os.kill(pid, signal.SIGSTOP), threading.Timer(20, lambda: hafs("stop", "--force")).start()), 60))
+    try: rescued(interrupted(lambda: os.kill(pid, signal.SIGSTOP), 90))
     finally: os.kill(pid, signal.SIGCONT)
 
 
@@ -236,6 +237,16 @@ def finder_cut():
     check("Finder가 멈추지 않음", slow < 10, f"가장 느린 답 {slow:.2f}초")
     print("      남은 Finder 창:", tell("get name of every window")[1])
     rescued(path)
+
+
+def guard():
+    """앞 연결의 감시 프로세스가 늦게 깨어나도 새 볼륨을 끄지 않고, 끝난 뒤 남지도 않는지 본다."""
+    guards = lambda: run("/usr/bin/pgrep", "-f", "hafs __guard")[1].split()
+    check("감시 프로세스 하나", len(guards()) == 1, guards())
+    old = subprocess.Popen([HAFS, "__guard", "127.0.0.1:/0123"], stdin=subprocess.PIPE)
+    old.stdin.close(); check("앞 감시 프로세스 끝남", old.wait(10) == 0)
+    time.sleep(1); check("새 볼륨 유지", mounted())
+    check("정상 종료", "볼륨을 꺼냈습니다" in hafs("stop")); time.sleep(1); check("남은 감시 프로세스 없음", not guards(), guards())
 
 
 def orphan():

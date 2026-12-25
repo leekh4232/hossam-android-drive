@@ -11,7 +11,7 @@ final class Adb {
         var isFile: Bool { mode & 0o170000 == 0o100000 }
     }
 
-    static let port: UInt16 = 5037
+    static let port = ProcessInfo.processInfo.environment["ANDROID_ADB_SERVER_PORT"].flatMap { UInt16($0) } ?? 5037 // adb와 같은 환경 변수
     static let chunk = 64 * 1024
     let serial: String
     private let lock = NSLock()
@@ -61,23 +61,26 @@ final class Adb {
 
     /// 번호를 지정하면 그 기기만, 아니면 에뮬레이터와 무선 연결을 뺀 휴대폰을 찾는다.
     static func devices(serial: String?) throws -> [(serial: String, state: String)] {
-        parseDevices(try block(open("host:devices", timeout: 5))).filter {
-            if let serial { return $0.serial == serial }
-            return !$0.serial.hasPrefix("emulator-") && !$0.serial.contains(":") && !$0.serial.contains("_adb-tls")
-        }
+        parseDevices(try block(open("host:devices", timeout: 5))).filter { isWanted($0.serial, serial) }
     }
 
-    func features() throws -> Set<String> {
-        let text = try Self.block(Self.open("host-serial:\(serial):features", timeout: 5))
-        return Set(text.split(separator: ",").map(String.init))
+    static func isWanted(_ found: String, _ serial: String?) -> Bool {
+        if let serial { return found == serial }
+        return !found.hasPrefix("emulator-") && !found.contains(":") && !found.contains("_adb-tls")
     }
 
-    /// 휴대폰이 빠지거나 adb 서버가 꺼지면 돌아온다.
-    func waitUntilDisconnected() {
-        guard let socket = try? Self.open("host:track-devices", timeout: 0) else { return }
-        while let text = try? Self.block(socket) {
-            if !Self.parseDevices(text).contains(where: { $0.serial == serial && $0.state == "device" }) { return }
-        }
+    /// 필요한 기능이 있는지 확인한 기기
+    static func checked(_ serial: String) throws -> Adb {
+        let features = Set(try block(open("host-serial:\(serial):features", timeout: 5)).split(separator: ",").map(String.init))
+        let missing = Set(["shell_v2", "stat_v2", "ls_v2"]).subtracting(features)
+        guard missing.isEmpty else { throw Failure("이 휴대폰의 안드로이드가 오래되어 쓸 수 없습니다: \(missing.sorted().joined(separator: ", "))") }
+        return Adb(serial: serial)
+    }
+
+    /// 기기가 바뀔 때마다 알려 준다. adb 서버가 꺼지면 오류로 끝난다.
+    static func track(_ body: ([(serial: String, state: String)]) -> Void) throws {
+        let socket = try open("host:track-devices", timeout: 0)
+        while true { body(parseDevices(try block(socket))) }
     }
 
     /// 진행 중인 모든 통신을 바로 끊는다.
@@ -130,9 +133,11 @@ final class Adb {
     }
 
     /// 우리가 모르는 사이 휴대폰에 생긴 파일은 덮어쓰지 않는다. 목적지가 폴더면 그 안으로 들어가 버리므로 역시 막는다.
-    func move(_ source: String, to destination: String, replacing: Bool) throws {
+    /// `size`를 주면 원본의 크기가 같을 때만 옮긴다.
+    func move(_ source: String, to destination: String, replacing: Bool, size: UInt64? = nil) throws {
         let to = Self.quote(destination)
-        try shell("[ ! \(replacing ? "-d" : "-e") \(to) ] || { echo '같은 이름이 이미 있음' >&2; exit 1; }; mv -f -- \(Self.quote(source)) \(to)")
+        let check = size.map { "[ \"$(stat -c %s -- \(Self.quote(source)))\" = \($0) ] || { echo '휴대폰에 도착한 크기가 다름' >&2; exit 1; }; " } ?? ""
+        try shell(check + "[ ! \(replacing ? "-d" : "-e") \(to) ] || { echo '같은 이름이 이미 있음' >&2; exit 1; }; mv -f -- \(Self.quote(source)) \(to)")
     }
 
     // MARK: 파일 전송 규격

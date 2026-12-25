@@ -2,16 +2,22 @@ import Foundation
 
 let usage = """
 휴대폰의 파일을 Finder 폴더(~/hafs/Phone)로 보여 주는 시제품
+앱이 켜져 있으면 아래 명령은 앱의 연결을 함께 쓴다.
 
   hafs start --test-folder <이름>   /sdcard 바로 아래 시험 폴더 하나만 연결 (없으면 새로 만듦)
   hafs start --all                  /sdcard 전체 연결
-  hafs status                       휴대폰에 저장이 끝났는지 보기
+  hafs status [--json]              휴대폰에 저장이 끝났는지 보기
+  hafs cancel                       전송 취소. 보내지 못한 파일은 맥에 남김
+  hafs resend                       맥에 남긴 파일을 다시 보내기
   hafs stop                         남은 전송을 마치고 안전하게 꺼내기
   hafs stop --force                 멈췄을 때 강제로 꺼내기
 
   start에 더할 수 있는 것
     --hidden                        Finder에 보이지 않게 연결 (시험용)
     --no-mount                      연결하지 않고 서버만 켜기 (시험용)
+
+  hafs app                          앱 창 열기. 시험할 때 --serial, --test-folder, --adb, --hidden과
+                                    --appearance light|dark, --tab 기기|전송|"AI 활동"|설정, --test-answer yes|no(에뮬레이터만)를 더할 수 있음
 
 연결하지 않고 바로 쓰는 명령 (경로는 /sdcard 기준, --json으로 기계가 읽는 출력)
 
@@ -21,7 +27,10 @@ let usage = """
   hafs pull <경로>... <맥 폴더>      맥으로 가져오기 (--overwrite)
   hafs mkdir <폴더>
   hafs mv <경로> <새 경로>           이름 바꾸기와 옮기기
-  hafs rm <경로>... --confirm        되돌릴 수 없는 삭제 (폴더는 --recursive도 필요)
+  hafs rm <경로>... --confirm        휴대폰의 보관함으로 옮기기 (폴더는 --recursive도 필요)
+  hafs trash                        보관함 보기
+  hafs restore <묶음>                지운 것을 원래 자리로 되돌리기
+  hafs empty [묶음] --confirm        보관함을 되돌릴 수 없게 비우기
   hafs mcp                          AI 프로그램이 쓰는 MCP 서버 (표준 입출력)
 
   모든 명령에 더할 수 있는 것
@@ -34,7 +43,7 @@ let usage = """
 
 /// 값을 받는 옵션, 값이 없는 옵션, 나머지 인자로 나눈다.
 struct Options {
-    private static let valued: Set<String> = ["--test-folder", "--serial", "--adb", "--limit", "--offset"]
+    private static let valued: Set<String> = ["--test-folder", "--serial", "--adb", "--limit", "--offset", "--appearance", "--tab", "--test-answer"]
     private var values: [String: String] = [:]
     private var flags: Set<String> = []
     private(set) var rest: [String] = []
@@ -57,8 +66,9 @@ struct Options {
 
 func findAdb(_ given: String?) -> String? {
     let beside = Bundle.main.executableURL?.resolvingSymlinksInPath().deletingLastPathComponent().path ?? "."
+    let besideApp = Bundle.main.bundleURL.deletingLastPathComponent().path
     let places = given.map { [URL(fileURLWithPath: $0).path] }
-        ?? ["\(beside)/adb", "\(beside)/platform-tools/adb", "\(Mounter.home.path)/Library/Android/sdk/platform-tools/adb"]
+        ?? ["\(beside)/adb", "\(beside)/platform-tools/adb", "\(besideApp)/platform-tools/adb", "\(Mounter.home.path)/Library/Android/sdk/platform-tools/adb"]
     return places.first { access($0, X_OK) == 0 && !isDirectory($0) }
 }
 
@@ -78,10 +88,7 @@ func findPhone(_ serial: String?) throws -> Adb {
     guard phone.state == "device" else {
         throw Failure(phone.state == "unauthorized" ? "휴대폰 화면에서 「USB 디버깅 허용」을 누른 뒤 다시 실행하세요." : "휴대폰이 준비되지 않았습니다(\(phone.state)).")
     }
-    let adb = Adb(serial: phone.serial)
-    let missing = Set(["shell_v2", "stat_v2", "ls_v2"]).subtracting(try adb.features())
-    guard missing.isEmpty else { throw Failure("이 휴대폰의 안드로이드가 오래되어 쓸 수 없습니다: \(missing.sorted().joined(separator: ", "))") }
-    return adb
+    return try Adb.checked(phone.serial)
 }
 
 /// 시험 폴더는 hafs가 만든 것만 쓴다. 표시 파일이 없는 폴더는 주인의 폴더로 보고 거절한다.
@@ -106,35 +113,41 @@ func connect(_ options: Options) throws -> (Adb, root: String) {
 
 var signals: [DispatchSourceSignal] = []
 
+/// 터미널을 닫거나 kill로 끝낼 때도 볼륨을 꺼낸 뒤 끝낸다.
+func onQuitSignal(_ body: @escaping () -> Void) {
+    signal(SIGPIPE, SIG_IGN)
+    signals = [SIGINT, SIGTERM, SIGHUP].map { number in
+        signal(number, SIG_IGN)
+        let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
+        source.setEventHandler(handler: body)
+        source.resume()
+        return source
+    }
+}
+
 func start(_ arguments: [String]) throws -> Never {
     let options = try Options(arguments, allowed: ["--all", "--hidden", "--no-mount"])
-    let mount = !options.has("--no-mount")
     guard options.rest.isEmpty, (options["--test-folder"] != nil) != options.has("--all") else {
         throw Failure("--test-folder <이름>과 --all 가운데 하나를 고르세요.", code: 2)
     }
     guard getuid() != 0 else { throw Failure("sudo 없이 실행하세요.") }
-    guard Control.send("status", timeout: 5) == nil else { throw Failure("이미 켜져 있습니다. hafs status로 확인하세요.") }
+    let hub = Hub(Hub.Config(adbPath: findAdb(options["--adb"]), serial: options["--serial"], hidden: options.has("--hidden"), mount: !options.has("--no-mount")))
+    try Control.serve(hub.serve)
     let (adb, root) = try connect(options)
     chdir("/")
-    try Mounter.prepare()
-    signal(SIGPIPE, SIG_IGN)
-    let session = try Session(adb: adb, root: root)
-    try session.start(mount: mount, hidden: options.has("--hidden"))
-    signals = [SIGINT, SIGTERM, SIGHUP].map { number in
-        signal(number, SIG_IGN)
-        let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
-        source.setEventHandler { session.leave(session.stop(force: false)) }
-        source.resume()
-        return source
+    hub.onEnd = { _ in
+        unlink(Control.path.path)
+        exit(0)
     }
-    guard mount else { dispatchMain() }
-    log("연결했습니다. 휴대폰의 \(root) → \(Mounter.point)")
+    try hub.open(adb, root: root)
+    onQuitSignal { hub.eject(force: false) }
+    hub.watchDevices()
     log("Finder에서 보려면 다른 터미널에서: open ~/hafs/Phone")
     dispatchMain()
 }
 
 func stop(force: Bool) throws {
-    if let reply = Control.send(force ? "stop force" : "stop", timeout: force ? 15 : 0) { return print(reply) }
+    if let reply = Control.ask(Message(command: "stop", force: force), timeout: force ? 15 : 0) { return print(reply.text ?? reply.error ?? "") }
     guard force else { throw Failure("켜져 있지 않거나 응답이 없습니다. 볼륨이 남아 있으면 hafs stop --force를 쓰세요.") }
     let removed = Mounter.forceUnmount()
     if let text = try? String(contentsOf: Session.pidFile, encoding: .utf8), let pid = pid_t(text), pid > 1 {
@@ -150,9 +163,18 @@ do {
     let arguments = Array(CommandLine.arguments.dropFirst())
     switch arguments.first {
     case "start": try start(Array(arguments.dropFirst()))
-    case "status": print(Control.send("status", timeout: 5) ?? "켜져 있지 않거나 응답이 없습니다.")
+    case "app": try startApp(Array(arguments.dropFirst()))
+    case nil where Bundle.main.bundlePath.hasSuffix(".app") && getppid() == 1: try startApp([])
+    case "status":
+        let reply = Control.ask(Message(command: "status"), timeout: 5)
+        if arguments.contains("--json") { print(String(decoding: (reply?.state ?? Snapshot()).json, as: UTF8.self)) }
+        else { print(reply?.text ?? reply?.error ?? "켜져 있지 않거나 응답이 없습니다.") }
+    case let name? where ["resend", "cancel"].contains(name):
+        guard let reply = Control.ask(Message(command: name), timeout: 5) else { throw Failure("켜져 있지 않거나 응답이 없습니다.") }
+        if let error = reply.error { throw Failure(error) }
+        print(reply.text ?? "")
     case "stop": try stop(force: arguments.dropFirst().first == "--force")
-    case "__guard": Mounter.runGuard()
+    case "__guard": Mounter.runGuard(arguments[1])
     case "mcp": try McpServer(Options(Array(arguments.dropFirst()), allowed: [])).run()
     case let name? where Command.names.contains(name): exit(Command.run(name, Array(arguments.dropFirst())))
     case nil, "help", "--help": print(usage)
