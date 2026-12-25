@@ -1,24 +1,26 @@
 #!/usr/bin/env python3
 """창, 메뉴 막대, 저장 상태, 숨은 항목 거절을 보고, 문서에 쓰는 앱 화면 그림을 만든다.
 
-사용법: python3 -I tests/window.py <에뮬레이터 번호> [창 그림을 둘 폴더]
+사용법: python3 -I tests/window.py <에뮬레이터 번호> [창 그림을 둘 폴더] [names|screens|tray|folder|folder-light ...]
 먼저 build.sh로 앱을 만든다. 그림에 시험 폴더 문구가 없도록 에뮬레이터의 /sdcard 전체에 연결하므로 에뮬레이터만 받는다.
-앱의 홈 폴더를 따로 두어, 켜져 있는 다른 앱과 사용자의 설정을 건드리지 않는다. 창 그림은 우리 창 하나만 찍는다.
+번들 ID를 바꾼 사본과 따로 둔 홈 폴더를 써서, 설치해 쓰고 있는 앱과 그 설정을 건드리지 않는다. 창 그림은 우리 창 하나만 찍는다.
 """
 import glob, hashlib, json, os, plistlib, signal, subprocess, sys, tempfile, time
 
 SERIAL = sys.argv[1]
 if not SERIAL.startswith("emulator-"): sys.exit("에뮬레이터에서만 시험합니다.")
 SHOTS = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else None
+PARTS = sys.argv[3:] or ["names", "screens", "tray", "folder"]
 HERE = os.path.dirname(os.path.abspath(__file__))
 NAME, VERSION, DEVICE = "Hossam Android Drive", "0.1.0", "예시 태블릿"
-APP = os.path.abspath(f"{HERE}/../dist/{NAME}.app"); HAFS = f"{APP}/Contents/MacOS/hafs"
+BUILT = os.path.abspath(f"{HERE}/../dist/{NAME}.app")
 ZIP = os.path.abspath(f"{HERE}/../dist/{NAME.replace(' ', '-')}-{VERSION}.zip")
 ADB = os.path.expanduser("~/Library/Android/sdk/platform-tools/adb")
 HOME = os.path.expanduser("~/hafs-test-home"); POINT = f"{HOME}/hafs/Phone"; SUPPORT = f"{HOME}/Library/Application Support/hafs"
 ENV = {**os.environ, "CFFIXED_USER_HOME": HOME}
 FOLDER = "hafs-window"; ROOT = f"/sdcard/{FOLDER}"
 WORK = tempfile.mkdtemp(prefix="hafs-", dir="/tmp")
+APP = f"{WORK}/{NAME}.app"; HAFS = f"{APP}/Contents/MacOS/hafs"; TEST_ID = "io.github.leekh4232.hossam-android-drive.test"
 REGULAR, ACCESSORY = "0", "1" # Dock에 보임, 보이지 않음
 passed = failed = 0
 pid = None
@@ -35,7 +37,7 @@ let app = AXUIElementCreateApplication(pid)
 AXUIElementSetMessagingTimeout(app, 3)
 let windows = value(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
 switch a[1] {
-case "press": press(windows.flatMap(all).first { role($0) == "AXButton" && names($0).contains(a[3]) })
+case "press": press(windows.flatMap(all).first { role($0) == "AXButton" && names($0).contains(a[3]) && value($0, kAXEnabledAttribute) as? Bool == true })
 case "close": press(windows.first.flatMap { value($0, kAXCloseButtonAttribute) }.map { $0 as! AXUIElement })
 case "texts": windows.flatMap(all).flatMap(names).forEach { print($0) }
 case "menu":
@@ -176,7 +178,7 @@ def running(): return "hafs" in sh("/bin/ps", "-p", str(pid), "-o", "comm=")
 
 
 def names():
-    info = plistlib.load(open(f"{APP}/Contents/Info.plist", "rb"))
+    info = plistlib.load(open(f"{BUILT}/Contents/Info.plist", "rb"))
     check("번들의 이름과 판", [info[k] for k in ("CFBundleName", "CFBundleIdentifier", "CFBundleShortVersionString")] == [NAME, "io.github.leekh4232.hossam-android-drive", VERSION], info)
     mcp = Mcp(); mcp.send("initialize", protocolVersion="2025-11-25"); told = mcp.answer()["serverInfo"]; mcp.process.terminate()
     check("MCP가 알리는 이름과 판", (told["title"], told["version"]) == (NAME, VERSION), told)
@@ -221,19 +223,110 @@ def hidden():
     check("기기에 숨은 항목 없음", not shell(f"find {ROOT} -name .git").strip())
 
 
+def tree(path): return {os.path.relpath(os.path.join(d, f), path): (digest(os.path.join(d, f)), os.stat(os.path.join(d, f)).st_mtime) for d, _, files in os.walk(path) for f in files}
+def result(): return state().get("folder") or {}
+
+def defaults(*args): subprocess.run(["/usr/bin/defaults", *args], capture_output=True)
+
+def pick(source, tab="기기"):
+    """「폴더 넣기」를 누르고, 고르는 창이 처음 보여 주는 폴더를 그대로 고른다. 시험용 번들 ID의 설정이라 다른 앱에 남지 않는다."""
+    defaults("delete", TEST_ID, "NSOSPLastRootDirectory"); defaults("write", TEST_ID, "NSNavLastRootDirectory", "-string", source)
+    press(tab)
+    if not press("폴더 넣기"): return False
+    time.sleep(1.5); ui("press", "고르기") # 고르면 창이 닫혀 답이 「실패」로 올 수 있다.
+    return wait(lambda: f"「{os.path.basename(source)}」 폴더를 넣을 자리" in ui("texts"), 8)
+
+def put(source): return pick(source) and press("Download") and wait(lambda: "> Download" in ui("texts") and "읽는 중" not in ui("texts"), 5) and press("여기에 넣기")
+
+
+def folder(look):
+    global pid
+    prepare(sawTrashNotice=True, sawGuide=True, sawCloseNotice=True)
+    process = subprocess.Popen([HAFS, "app", "--serial", SERIAL, "--adb", "/none", "--appearance", look], stderr=open("/tmp/hafs-window.log", "a"), env=ENV); pid = process.pid
+    check(f"연결({look})", wait(lambda: state()["phase"] == "connected"), state().get("problem"))
+    target, device = f"{POINT}/Download", "/sdcard/Download"
+    source = f"{WORK}/예시 수업자료"; os.makedirs(f"{source}/1강/.git", exist_ok=True)
+    for name, text in (("안내.txt", "처음"), ("1강/예시 강의안.txt", "강의"), (".숨은 메모", "비밀"), ("1강/.git/config", "설정")): open(f"{source}/{name}", "w").write(text)
+    before = tree(source)
+    if look == "dark":
+        sh("/bin/cp", "-R", f"{WORK}/녹음", target); sh("/bin/cp", f"{WORK}/예시 안내문.pdf", target)
+        wait(lambda: state()["progress"]["waiting"] == 0 and "안내문" in shell(f"ls {device}"))
+    else: # 알림에서 이어지기. 「전송」에는 알림의 단추 하나뿐이다.
+        sh("/bin/mkdir", f"{target}/.git"); check("거절 알림", wait(lambda: state().get("refused") == ".git"))
+        check("거절 알림에서 폴더 넣기로 이어짐", pick(source, "전송") and wait(lambda: not state().get("refused"), 5)); press("취소")
+        sh("/bin/cp", "-R", f"{WORK}/녹음", target); sh("/bin/cp", f"{WORK}/예시 안내문.pdf", target)
+        wait(lambda: state()["progress"]["waiting"] == 0 and "안내문" in shell(f"ls {device}"))
+    sh("/bin/rm", "-r", f"{target}/녹음"); time.sleep(6); sh("/bin/rm", f"{target}/예시 안내문.pdf"); wait(lambda: len(state()["trash"]) == 2); press("기기"); shot("device", look)
+    check("맥의 폴더 고르기", pick(source)); wait(lambda: "Download" in ui("texts"), 5); shot("folder", look); press("취소")
+    big = [f"{WORK}/예시 큰 {kind}" for kind in ("취소", "끊김", "꺼내기", "종료")]
+    for path in big:
+        if os.path.exists(path): continue # 앞선 판에서 만든 것
+        os.makedirs(path)
+        for number in range(1, 7): sh("/bin/cp", "-c", f"{WORK}/예시 강의 녹화.mp4", f"{path}/예시 녹화 {number}.mp4")
+    size = os.path.getsize(f"{WORK}/예시 강의 녹화.mp4")
+    def whole(path): return shell(f"stat -c %s '{device}/{os.path.basename(path)}'/*.mp4").split() == [str(size)] * 6
+    def left_parts(): return shell(f"find /sdcard -name '.hafs-*.part'").strip()
+    def same(path): return len(os.listdir(path)) == 6 and all(os.path.getsize(f"{path}/{n}") == size for n in os.listdir(path))
+
+    if look == "dark": # 종료 때의 확인과 Finder로 넣은 전송의 꺼내기
+        ui("close"); shown(False)
+        with open(f"{WORK}/예시 긴 녹화.mp4", "wb") as out:
+            for _ in range(4): out.write(open(f"{WORK}/예시 강의 녹화.mp4", "rb").read())
+        long = f"{WORK}/예시 긴 녹화.mp4"; sh("/bin/cp", long, target); wait(busy)
+        first = state()["progress"]; ui("menu", "꺼내기"); asked = wait(lambda: "그때까지 케이블을 뽑지 마세요" in ui("texts"), 5); second = state()
+        print("      누르기 전:", [(i["name"], i["state"], i["done"], i["size"]) for i in first["items"][:1]], "물은 뒤:", second["phase"], [(i["name"], i["state"], i["done"], i["size"]) for i in second["progress"]["items"][:1]])
+        check("전송 중 메뉴의 꺼내기는 창에서 먼저 물음", asked and first["waiting"] > 0 and second["progress"]["waiting"] > 0 and second["phase"] == "connected" and ui("dock") == REGULAR, second["phase"])
+        press("마친 뒤 꺼내기"); check("마친 뒤 꺼냄", wait(lambda: state()["phase"] == "ejected", 60) and not mounted() and shell(f"stat -c %s '{device}/예시 긴 녹화.mp4'").strip() == str(size * 4) and state()["unsent"] == 0)
+        shell(f"rm '{device}/예시 긴 녹화.mp4'"); press("기기"); press("다시 연결"); wait(lambda: state()["phase"] == "connected")
+        check("큰 폴더 넣기 시작", put(big[3]) and wait(busy)); ui("menu", "종료")
+        check("전송 중 종료는 먼저 물음", wait(lambda: ui("press", "마치고 끝내기") == "누름", 5) and process.poll() is None)
+        check("마치고 끝남", process.wait(90) == 0 and whole(big[3]) and same(big[3]) and not mounted())
+        shell(f"rm -r {device}/* /sdcard/.hafs-trash"); return
+
+    check("폴더 넣기", put(source) and wait(lambda: result())); now = result()
+    check("뺀 개수를 알림", not now["failed"] and "파일 2개" in now["text"] and "2개는 뺐습니다" in now["text"] and now["title"] in ui("texts") and now["title"] in hafs("status"), now)
+    there = f"{device}/예시 수업자료"
+    check("숨은 항목만 빠짐", shell(f"cd '{there}'; find . -type f | sort").split("\n")[:-1] == ["./1강/예시 강의안.txt", "./안내.txt"], shell(f"find '{there}'"))
+    open(f"{source}/안내.txt", "w").write("고침"); before = tree(source)
+    check("같은 이름은 덮어쓰기 전에 물음", put(source) and wait(lambda: state()["approvals"]) and "2개를 덮어쓰려고" in state()["approvals"][0]["title"] and "AI" not in state()["approvals"][0]["title"], state()["approvals"])
+    check("취소하면 그대로", press("취소") and wait(lambda: result().get("failed")) and shell(f"cat '{there}/안내.txt'") == "처음", result())
+    check("허락하면 덮어씀", put(source) and wait(lambda: state()["approvals"]) and press("2개 덮어쓰기") and wait(lambda: result().get("failed") is False) and shell(f"cat '{there}/안내.txt'") == "고침", result())
+    check("맥의 원본 그대로", tree(source) == before)
+
+    check("큰 폴더의 진행", put(big[0]) and wait(busy)); now = state()["progress"]; check("남은 수와 전체 비율", now["waiting"] > 1 and now["fraction"] < 1 and f"{now['waiting']}개" in hafs("status") or state()["progress"]["waiting"] > 1, now)
+    check("전송 취소", press("전송 취소") and wait(lambda: result().get("failed")) and wait(lambda: state()["progress"]["waiting"] == 0, 5) and not left_parts() and same(big[0]), (result(), left_parts()))
+    shell(f"rm -r '{device}/{os.path.basename(big[0])}'")
+    put(big[1]); wait(busy); sh(ADB, "-s", SERIAL, "reconnect")
+    check("끊기면 알리고 원본 유지", wait(lambda: result().get("failed"), 15) and same(big[1]), result()); print("      끊김 알림:", result().get("text"))
+    check("다시 연결되면 임시 파일 정리", wait(lambda: state()["phase"] == "connected", 30) and wait(lambda: not left_parts(), 10), left_parts())
+    shell(f"rm -r '{device}/{os.path.basename(big[1])}'")
+    check("다시 넣기 시작", put(big[2]) and wait(busy)); ui("close"); ui("menu", "꺼내기")
+    check("폴더를 넣는 중 꺼내기도 먼저 물음", wait(lambda: "그때까지 케이블을 뽑지 마세요" in ui("texts"), 5) and state()["progress"]["waiting"] > 0 and state()["phase"] == "connected", state()["phase"])
+    press("마친 뒤 꺼내기"); check("폴더를 다 넣은 뒤 꺼냄", wait(lambda: state()["phase"] == "ejected", 90) and whole(big[2]) and same(big[2]) and not mounted() and result().get("failed") is False, (state()["phase"], result()))
+    process.send_signal(signal.SIGTERM); check("끝남", process.wait(30) == 0)
+    shell(f"rm -r {device}/* /sdcard/.hafs-trash")
+
+
 if mounted() or os.path.exists(f"{SUPPORT}/control.sock"): sys.exit("이미 연결되어 있어 시험하지 않음")
 dog = subprocess.Popen([f"{HERE}/watchdog.sh", "420"], stdout=open("/tmp/hafs-watchdog.log", "a"), stderr=subprocess.STDOUT, env={**ENV, "HOME": HOME})
 if SHOTS: os.makedirs(SHOTS, exist_ok=True)
+sh("/usr/bin/ditto", BUILT, APP); sh("/usr/bin/plutil", "-replace", "CFBundleIdentifier", "-string", TEST_ID, f"{APP}/Contents/Info.plist")
+if subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", APP], capture_output=True).returncode: sys.exit("시험용 앱을 만들지 못함")
 open(f"{WORK}/tool.swift", "w").write(TOOL); sh("/usr/bin/swiftc", f"{WORK}/tool.swift", "-o", f"{WORK}/tool", timeout=120)
 if not os.path.exists(f"{WORK}/tool"): sys.exit("시험 도구를 만들지 못함")
 for month in ("1월", "2월", "3월"): file(f"녹음/예시 녹음 {month}.m4a", 300_000)
 file("예시 안내문.pdf", 50_000); file("예시 강의안 1강.pdf", 12_000_000); file("예시 강의안 2강.pdf", 15_000_000); file("예시 강의 녹화.mp4", 640 << 20)
 shell(f"settings put global device_name '{DEVICE}'")
-try: names(); screens("light"); screens("dark"); tray()
+try:
+    if "names" in PARTS: names()
+    if "screens" in PARTS: screens("light"); screens("dark")
+    if "tray" in PARTS: tray()
+    if "folder" in PARTS: folder("dark")
+    if "folder" in PARTS or "folder-light" in PARTS: folder("light")
 finally:
     if pid and running(): os.kill(pid, signal.SIGTERM); wait(lambda: not running(), 30)
     if mounted(): hafs("stop", "--force")
-    dog.terminate()
+    dog.terminate(); defaults("delete", TEST_ID)
     shell(f"[ -e {ROOT}/.hafs-test ] && rm -r {ROOT}")
     subprocess.run(["/bin/rm", "-r", WORK]) # 이 시험이 방금 만든 임시 폴더
 print(f"\n통과 {passed}, 실패 {failed}. 앱의 홈 폴더: {HOME}")

@@ -35,6 +35,7 @@ struct MainView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     if let problem = model.now.problem { ProblemNotice(model: model, text: problem) }
                     if let name = model.now.refused { RefusedNotice(model: model, name: name) }
+                    if let result = model.now.folder { FolderNotice(model: model, result: result) }
                     switch model.tab {
                     case .device: DevicePanel(model: model)
                     case .transfer: TransferPanel(model: model)
@@ -240,9 +241,69 @@ private struct RefusedNotice: View {
     let name: String
     var body: some View {
         Notice(kind: .plain, title: "숨은 항목이 있어 다 넣지 못했습니다",
-               text: "「\(name)」처럼 점으로 시작하는 항목과 맨 위의 Android 폴더는 넣을 수 없습니다. 이런 항목이 든 폴더를 Finder로 넣으면 폴더 전체가 멈춥니다. 원본은 맥에 그대로 있습니다. 숨은 항목만 빼고 넣으려면 터미널에서 hafs push를 쓰세요. 뺀 개수는 「AI 활동」에 남습니다.") {
+               text: "「\(name)」처럼 점으로 시작하는 항목과 맨 위의 Android 폴더는 넣을 수 없습니다. 이런 항목이 든 폴더를 Finder로 넣으면 폴더 전체가 멈춥니다. 원본은 맥에 그대로 있습니다. 숨은 항목만 빼고 복사하려면 「폴더 넣기」를 누르세요.") {
             Button("닫기") { model.act { $0.clearRefused() } }.buttonStyle(Push())
+            FolderButton(model: model, kind: .primary)
         }
+    }
+}
+
+private struct FolderButton: View {
+    @ObservedObject var model: AppModel
+    var kind = Push.Kind.plain
+    var body: some View {
+        Button("폴더 넣기") { model.chooseFolder() }.buttonStyle(Push(kind: kind)).disabled(model.now.phase != .connected || model.now.isBusy)
+    }
+}
+
+private struct FolderNotice: View {
+    @ObservedObject var model: AppModel
+    let result: FolderResult
+    var body: some View {
+        Notice(kind: result.failed ? .bad : .plain, title: result.title, text: result.text) {
+            Button("닫기") { model.act { $0.clearFolder() } }.buttonStyle(Push())
+        }
+    }
+}
+
+/// 기기의 폴더를 눌러 들어가며 넣을 자리를 정한다.
+private struct PlacePanel: View {
+    @ObservedObject var model: AppModel
+    let placing: AppModel.Placing
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("「\(placing.source.lastPathComponent)」 폴더를 넣을 자리").font(.system(size: 15, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
+            Text(([model.now.name] + placing.path.split(separator: "/").map(String.init)).joined(separator: " > ")).fixedSize(horizontal: false, vertical: true)
+        }
+        Fine("숨은 항목은 빼고 복사합니다. 맥의 원본은 그대로 둡니다. 같은 이름의 파일이 있으면 덮어쓰기 전에 묻습니다.")
+        Actions {
+            Button("취소") { model.placing = nil }.buttonStyle(Push())
+            Button("여기에 넣기") { model.place() }.buttonStyle(Push(kind: .primary)).disabled(placing.folders == nil || model.now.phase != .connected)
+        }
+        if let error = placing.error { Text(error).foregroundColor(Tint.dangerText).fixedSize(horizontal: false, vertical: true) }
+        else if placing.folders == nil { Fine("폴더를 읽는 중입니다.") }
+        LazyVStack(spacing: 0) {
+            if !placing.path.isEmpty { row("상위 폴더", "arrow.up", (placing.path as NSString).deletingLastPathComponent) }
+            ForEach(placing.folders ?? [], id: \.self) { row($0, "folder", placing.path.isEmpty ? $0 : placing.path + "/" + $0) }
+        }
+    }
+
+    private func row(_ name: String, _ icon: String, _ path: String) -> some View {
+        Button { model.browse(path) } label: {
+            VStack(spacing: 0) {
+                HStack(spacing: 9) {
+                    Image(systemName: icon).foregroundColor(Tint.text2).frame(width: 18)
+                    Text(name).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 0)
+                }
+                .padding(.vertical, 8)
+                Tint.line.frame(height: 1)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(name)
     }
 }
 
@@ -259,7 +320,7 @@ private struct DevicePanel: View {
     private var now: Snapshot { model.now }
 
     var body: some View {
-        if now.isOpen {
+        if now.isOpen, let placing = model.placing { PlacePanel(model: model, placing: placing) } else if now.isOpen {
             if !now.settings.sawTrashNotice {
                 Notice(kind: .plain, title: "지운 파일은 맥의 휴지통으로 가지 않습니다",
                        text: "Finder에서 지우면 「바로 삭제된다」고 묻습니다. 실제로는 \(now.name)의 숨은 보관함으로 옮기므로 이 창에서 되돌릴 수 있습니다. 비우기 전까지는 기기의 공간을 씁니다. 덮어쓴 파일의 원래 내용은 되돌릴 수 없습니다. 시스템 파일과 앱 내부 파일은 보이지 않습니다.") {
@@ -270,6 +331,7 @@ private struct DevicePanel: View {
             if let root = now.root, root != "/sdcard" { Fine("시험용 폴더 \(root)만 연결했습니다.") }
             Actions {
                 Button("Finder에서 열기") { model.openFinder() }.buttonStyle(Push(kind: .primary))
+                FolderButton(model: model)
                 Button { model.eject() } label: { Label("꺼내기", systemImage: "eject") }.buttonStyle(Push()).disabled(now.phase == .ejecting)
             }
             if !now.trash.isEmpty { TrashList(model: model) }

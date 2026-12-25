@@ -6,6 +6,8 @@ struct Remote {
     let root: String
     /// 전송이 나아갈 때마다 부른다. 오류를 던지면 전송을 멈춘다.
     var report: (Transfer) throws -> Void = { _ in }
+    /// 끊겨서 기기에 남은 임시 파일을 다음 연결에서 지우게 적어 둔다. 연결을 쥔 앱만 정한다.
+    var parts: PartList?
     /// 지우거나 덮어쓰기 전에 묻는다. 거절이면 오류를 던진다. nil이면 묻지 않는다.
     var approve: ((_ title: String, _ detail: String, _ action: String, _ items: [String]) throws -> Void)?
 
@@ -78,10 +80,13 @@ struct Remote {
     func push(_ sources: [String], to target: String, overwrite: Bool) throws -> Copied {
         let folder = try folder(target)
         for source in sources { try Access.check(folder + "/" + URL(fileURLWithPath: source).lastPathComponent) }
+        var result = Tally(), overwrite = overwrite
         if overwrite, approve != nil {
-            try askToReplace(try sources.flatMap { try replaced(URL(fileURLWithPath: $0), in: folder) }, where: "기기")
+            let old = try sources.flatMap { try replaced(URL(fileURLWithPath: $0), in: folder) }
+            try askToReplace(old, where: "기기")
+            overwrite = !old.isEmpty // 물어보지 않은 파일은 그 사이 생겼어도 덮어쓰지 않는다.
         }
-        var result = Tally()
+        for source in sources { try measure(URL(fileURLWithPath: source), into: folder, &result) }
         for source in sources { try push(URL(fileURLWithPath: source), into: folder, overwrite, &result) }
         try adb.shell("sync", timeout: 120)
         return result.copied
@@ -89,14 +94,33 @@ struct Remote {
 
     private func askToReplace(_ paths: [String], where place: String) throws {
         guard !paths.isEmpty else { return }
-        try approve?("AI가 \(place)의 파일 \(paths.count)개를 덮어쓰려고 합니다", "덮어쓰면 원래 내용은 되돌릴 수 없습니다.", "\(paths.count)개 덮어쓰기", paths)
+        try approve?("\(place)의 파일 \(paths.count)개를 덮어쓰려고 합니다", "덮어쓰면 원래 내용은 되돌릴 수 없습니다.", "\(paths.count)개 덮어쓰기", paths)
+    }
+
+    /// 넣을 파일이나 폴더인지 본다. 숨은 항목과 바로 가기, 연결한 볼륨 자신이면 nil
+    private func info(_ source: URL, to path: String) throws -> stat? {
+        guard Access.allows(path), !Mounter.holds(source) else { return nil } // 볼륨 안을 읽으면 자기 답을 기다리며 멈출 수 있다.
+        var info = stat()
+        guard lstat(source.path, &info) == 0 else { throw Failure("맥에 없는 파일입니다: \(source.path)") }
+        return [S_IFREG, S_IFDIR].contains(info.st_mode & S_IFMT) ? info : nil
+    }
+
+    /// 진행을 보이려고 넣을 파일의 수와 크기를 미리 센다.
+    private func measure(_ source: URL, into folder: String, _ result: inout Tally) throws {
+        let path = folder + "/" + source.lastPathComponent
+        guard let info = try info(source, to: path) else { return }
+        guard info.st_mode & S_IFMT == S_IFDIR else {
+            (result.files, result.size) = (result.files + 1, result.size + UInt64(info.st_size))
+            return
+        }
+        for name in try FileManager.default.contentsOfDirectory(atPath: source.path) { try measure(source.appendingPathComponent(name), into: path, &result) }
     }
 
     /// 넣으면 덮어쓰게 될 기기의 파일
     private func replaced(_ source: URL, in folder: String) throws -> [String] {
         let path = folder + "/" + source.lastPathComponent.precomposedStringWithCanonicalMapping
-        guard Access.allows(path), let old = try adb.stat(path) else { return [] }
-        guard old.isDirectory, isDirectory(source.path) else { return [path] }
+        guard let info = try info(source, to: path), let old = try adb.stat(path) else { return [] }
+        guard old.isDirectory, info.st_mode & S_IFMT == S_IFDIR else { return [path] }
         return try FileManager.default.contentsOfDirectory(atPath: source.path).flatMap { try replaced(source.appendingPathComponent($0), in: path) }
     }
 
@@ -122,19 +146,17 @@ struct Remote {
     }
 
     private struct Tally {
+        var files = 0, size: UInt64 = 0 // 넣어야 할 전체
         var bytes: UInt64 = 0, saved: [String] = [], skipped: [String] = []
         var copied: Copied { Copied(files: saved.count, bytes: bytes, saved: Array(saved.prefix(50)), skipped: Array(skipped.prefix(50)), skipped_count: skipped.count) }
     }
 
     private func push(_ source: URL, into folder: String, as name: String? = nil, _ overwrite: Bool, _ result: inout Tally) throws {
         let path = folder + "/" + (name ?? source.lastPathComponent).precomposedStringWithCanonicalMapping
-        var info = stat()
-        guard lstat(source.path, &info) == 0 else { throw Failure("맥에 없는 파일입니다: \(source.path)") }
-        let kind = info.st_mode & S_IFMT
-        guard kind == S_IFREG || kind == S_IFDIR, Access.allows(path) else { return result.skipped.append(source.path) }
+        guard let info = try info(source, to: path) else { return result.skipped.append(source.path) }
         try checkName(path)
         let old = try adb.stat(path)
-        if kind == S_IFDIR {
+        if info.st_mode & S_IFMT == S_IFDIR {
             if let old, !old.isDirectory { throw Failure("같은 이름의 파일이 기기에 있습니다: \(path)") }
             if old == nil { try adb.shell("mkdir -- \"$1\"", [path]) }
             for name in try FileManager.default.contentsOfDirectory(atPath: source.path).sorted() {
@@ -147,12 +169,15 @@ struct Remote {
         defer { try? file.close() }
         let size = UInt64(info.st_size)
         let part = "\(folder)/\(Store.ownPrefix)\(randomHex(8)).part"
+        let batch = result.files > 0 ? Transfer.Batch(left: result.files - result.saved.count - 1, finished: result.saved.count, done: result.bytes, size: result.size) : nil
+        parts?.add(part)
         do {
-            try adb.send(size: size, to: part, mtime: UInt32(clamping: info.st_mtimespec.tv_sec), read: { _, count in try file.read(upToCount: count) ?? Data() }, progress: reporter(path, size))
+            try adb.send(size: size, to: part, mtime: UInt32(clamping: info.st_mtimespec.tv_sec), read: { _, count in try file.read(upToCount: count) ?? Data() }, progress: reporter(path, size, batch))
             guard try adb.stat(part)?.size == size else { throw Failure("기기에 도착한 크기가 다릅니다: \(path)") }
             try adb.move(part, to: path, replacing: overwrite)
+            parts?.remove(part)
         } catch {
-            _ = try? adb.shell("rm -f -- \"$1\"", [part])
+            if (try? adb.shell("rm -f -- \"$1\"", [part])) != nil { parts?.remove(part) }
             throw error
         }
         result.bytes += size
@@ -197,12 +222,12 @@ struct Remote {
     }
 
     /// 0.2초에 한 번만 알린다.
-    private func reporter(_ path: String, _ size: UInt64) -> (UInt64) throws -> Void {
+    private func reporter(_ path: String, _ size: UInt64, _ batch: Transfer.Batch? = nil) -> (UInt64) throws -> Void {
         var last = Date.distantPast
         return { done in
             guard last.timeIntervalSinceNow < -0.2 else { return }
             last = Date()
-            try report(Transfer(id: path, name: name(path), state: .run, done: done, size: size))
+            try report(Transfer(id: path, name: name(path), state: .run, done: done, size: size, batch: batch))
         }
     }
 
@@ -254,7 +279,7 @@ struct Remote {
         guard confirm else {
             throw Failure("지우지 않았습니다. 지우려면 confirm이 필요합니다. 대상: \(targets.map(\.path).joined(separator: ", ")) (파일 \(files)개)", code: 3)
         }
-        try approve?("AI가 파일 \(files)개를 삭제하려고 합니다", "기기의 보관함으로 옮깁니다. 비우기 전까지 되돌릴 수 있습니다.", "\(files)개 삭제", targets.map(\.path))
+        try approve?("파일 \(files)개를 삭제하려고 합니다", "기기의 보관함으로 옮깁니다. 비우기 전까지 되돌릴 수 있습니다.", "\(files)개 삭제", targets.map(\.path))
         let trash = trash
         for (path, _) in targets { try trash.take(path, timeout: 300) }
         return Deleted(deleted: targets.map(\.path), files: files)

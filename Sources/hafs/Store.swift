@@ -143,7 +143,7 @@ final class Store {
     private let jobs = Jobs()
     private let uploads = OperationQueue()
     private let downloads = OperationQueue()
-    private let parts: PartList
+    let parts: PartList
     let trash: Trash
     private let flusher: Flusher
     private var nodes: [UInt64: Node] = [:]
@@ -757,11 +757,14 @@ final class SharedLock {
 /// 화면의 전송 한 줄
 struct Transfer: Codable, Equatable, Identifiable {
     enum State: String, Codable { case wait, run, done, fail }
+    /// 여러 파일을 한꺼번에 넣을 때 이 파일을 뺀 나머지. done과 size는 묶음 전체의 크기
+    struct Batch: Codable, Equatable { let left, finished: Int, done, size: UInt64 }
     let id, name: String
     var state: State
     var done, size: UInt64
     var note: String?
     var who = "나"
+    var batch: Batch?
 }
 
 struct Progress: Codable, Equatable {

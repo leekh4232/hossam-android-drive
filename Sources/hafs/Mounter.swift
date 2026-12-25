@@ -27,6 +27,9 @@ enum Mounter {
         }
     }
 
+    /// 볼륨 자신이거나 그 안인지. 볼륨을 만지지 않도록 경로만 견준다.
+    static func holds(_ url: URL) -> Bool { (url.standardizedFileURL.path + "/").hasPrefix(point + "/") }
+
     static func prepare() throws {
         guard !isMounted() else { throw Failure("이미 \(point)에 연결된 볼륨이 있습니다. 먼저 hafs stop --force를 실행하세요.") }
         try FileManager.default.createDirectory(atPath: point, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
