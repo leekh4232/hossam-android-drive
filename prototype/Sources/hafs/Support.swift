@@ -2,7 +2,8 @@ import Foundation
 
 struct Failure: Error, CustomStringConvertible {
     let description: String
-    init(_ text: String) { description = text }
+    var code: Int32 = 1 // 명령줄의 종료 코드
+    init(_ text: String, code: Int32 = 1) { description = text; self.code = code }
 }
 
 extension NSLocking {
@@ -19,7 +20,8 @@ func randomHex(_ bytes: Int) -> String {
 func log(_ text: String) {
     let time = Date().formatted(date: .omitted, time: .standard)
     let line = Data("[\(time)] \(text)\n".utf8)
-    _ = line.withUnsafeBytes { write(STDOUT_FILENO, $0.baseAddress, line.count) } // 터미널이 닫혀 있어도 멈추지 않는다.
+    // 표준 출력은 명령의 결과와 MCP 메시지가 쓴다. 터미널이 닫혀 있어도 멈추지 않게 결과를 무시한다.
+    _ = line.withUnsafeBytes { write(STDERR_FILENO, $0.baseAddress, line.count) }
 }
 
 func sizeText(_ bytes: UInt64) -> String {
@@ -109,8 +111,8 @@ final class LocalFile {
     private(set) var url: URL
     private var keep = false
 
-    init(in directory: URL) throws {
-        url = directory.appendingPathComponent(randomHex(12))
+    init(in directory: URL, prefix: String = "") throws {
+        url = directory.appendingPathComponent(prefix + randomHex(12))
         fd = open(url.path, O_RDWR | O_CREAT | O_EXCL, 0o600)
         guard fd >= 0 else { throw Failure("임시 파일을 만들지 못함: \(String(cString: strerror(errno)))") }
     }
@@ -149,6 +151,17 @@ final class LocalFile {
 
     func copyContents(from other: LocalFile) throws {
         guard fcopyfile(other.fd, fd, nil, copyfile_flags_t(COPYFILE_DATA)) == 0 else { throw NFSStatus.nospc }
+    }
+
+    /// 다 받은 파일에 원래 이름을 붙인다. 그 사이 생긴 같은 이름은 overwrite가 아니면 덮어쓰지 않는다.
+    func moveOut(to target: URL, mtime: Date, overwrite: Bool) throws {
+        fchmod(fd, 0o644)
+        try FileManager.default.setAttributes([.modificationDate: mtime], ofItemAtPath: url.path)
+        guard renamex_np(url.path, target.path, overwrite ? 0 : UInt32(RENAME_EXCL)) == 0 else {
+            throw Failure("맥에 저장하지 못함: \(target.path): \(String(cString: strerror(errno)))")
+        }
+        url = target
+        keep = true
     }
 
     /// 휴대폰에 보내지 못한 파일을 사용자가 찾을 수 있는 자리로 옮긴다.

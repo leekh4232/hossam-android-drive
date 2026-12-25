@@ -5,6 +5,18 @@ enum NFSStatus: UInt32, Error {
     case nospc = 28, nametoolong = 63, notempty = 66, stale = 70, badhandle = 10001, notsupp = 10004, jukebox = 10008
 }
 
+extension NFSStatus: CustomStringConvertible {
+    var description: String {
+        switch self {
+        case .noent: "없는 경로"
+        case .nospc: "맥의 저장 공간 부족"
+        case .nametoolong: "너무 긴 경로"
+        case .jukebox: "응답이 늦음"
+        default: "파일 오류(\(rawValue))"
+        }
+    }
+}
+
 /// 휴대폰에 아직 저장되지 않은 내용
 final class Staged {
     let file: LocalFile
@@ -69,7 +81,7 @@ final class Node {
     }
 }
 
-private extension Date {
+extension Date {
     var phoneTime: UInt32 { UInt32(clamping: Int64(timeIntervalSince1970)) }
 }
 
@@ -140,7 +152,7 @@ final class Store {
         rootNode = Node(id: 3, name: "", parent: nil, isDirectory: true)
         rootNode.onPhone = true
         nodes[rootNode.id] = rootNode
-        uploads.maxConcurrentOperationCount = 1
+        uploads.maxConcurrentOperationCount = 4 // 작은 파일이 많을 때 한 개씩 보내면 확인을 기다리는 시간이 대부분이다.
         downloads.maxConcurrentOperationCount = 3
     }
 
@@ -157,9 +169,18 @@ final class Store {
         node === rootNode ? root : path(node.parent) + "/" + node.name
     }
 
-    private func newName(_ name: String) throws -> String {
+    /// 안드로이드 공유 저장소가 거절하는 문자. 복사가 된 것처럼 보인 뒤 실패하지 않게 처음부터 막는다.
+    private static func refused(_ scalar: Unicode.Scalar) -> Bool {
+        scalar.value < 0x20 || scalar.value == 0x7f || "\"*/:<>?\\|".unicodeScalars.contains(scalar)
+    }
+
+    static func validName(_ name: String) throws -> String {
         let name = name.precomposedStringWithCanonicalMapping
-        guard !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.contains("\0") else { throw NFSStatus.inval }
+        guard !name.isEmpty, name != ".", name != ".." else { throw NFSStatus.inval }
+        guard !name.unicodeScalars.contains(where: Self.refused) else {
+            hafs.log("휴대폰이 받지 않는 문자(\" * : < > ? \\ | 와 줄바꿈 등)가 이름에 있어 거절함: \(name.debugDescription)")
+            throw NFSStatus.inval
+        }
         guard !name.hasPrefix(Self.ownPrefix), !Self.systemFolders.contains(name) else { throw NFSStatus.acces }
         guard name.utf8.count <= 255 else { throw NFSStatus.nametoolong }
         return name
@@ -269,9 +290,10 @@ final class Store {
     }
 
     /// 번호는 늘기만 하므로, 읽는 도중 파일이 생기거나 없어져도 빠지거나 겹치지 않는다.
+    /// 맥 전용 파일은 이름으로 찾을 때만 보인다. macOS가 원본과 함께 ._ 파일을 지워서, 목록에 있으면 폴더 삭제가 오류로 끝난다.
     func entries(_ dir: Node, after id: UInt64) throws -> [Node] {
         try load(dir)
-        return lock.sync { (dir.children ?? [:]).values.filter { $0.id > id }.sorted { $0.id < $1.id } }
+        return lock.sync { (dir.children ?? [:]).values.filter { $0.id > id && !$0.localOnly }.sorted { $0.id < $1.id } }
     }
 
     struct Attributes { let id: UInt64, isDirectory: Bool, size: UInt64, mtime: Date }
@@ -388,7 +410,7 @@ final class Store {
     }
 
     func create(_ dir: Node, _ name: String, exclusive: Bool) throws -> Node {
-        let name = try newName(name)
+        let name = try Self.validName(name)
         try load(dir)
         let file = try LocalFile(in: session)
         return try lock.sync {
@@ -408,7 +430,7 @@ final class Store {
     // MARK: 휴대폰을 바꾸는 작업
 
     func mkdir(_ dir: Node, _ name: String) throws -> Node {
-        let name = try newName(name)
+        let name = try Self.validName(name)
         try load(dir)
         return try jobs.run("mkdir \(dir.id) \(name)") { [self] in
             try phoneLock.sync {
@@ -449,7 +471,7 @@ final class Store {
     }
 
     func rename(_ from: Node, _ oldName: String, _ to: Node, _ newName: String) throws {
-        let newName = try self.newName(newName)
+        let newName = try Self.validName(newName)
         try jobs.run("rename \(from.id) \(oldName) \(to.id) \(newName)") { [self] in
             let node = try lookup(from, oldName)
             try load(to)
@@ -473,7 +495,7 @@ final class Store {
                             let (from, middle, into) = (Adb.quote(source), Adb.quote("\(source).hafs-\(randomHex(4))"), Adb.quote(destination))
                             try adb.shell("mv -- \(from) \(middle) && { mv -- \(middle) \(into) || { mv -- \(middle) \(from); false; }; }")
                         } else {
-                            try adb.shell(Self.move(source, destination, replacing: !node.isDirectory && lock.sync { to.child(newName) != nil }))
+                            try adb.move(source, to: destination, replacing: !node.isDirectory && lock.sync { to.child(newName) != nil })
                         }
                     }
                 }
@@ -489,12 +511,6 @@ final class Store {
                 }
             }
         }
-    }
-
-    /// 맥이 모르는 사이 휴대폰에 생긴 파일은 덮어쓰지 않는다. 목적지가 폴더면 그 안으로 들어가 버리므로 역시 막는다.
-    private static func move(_ source: String, _ destination: String, replacing: Bool) -> String {
-        let to = Adb.quote(destination)
-        return "[ ! \(replacing ? "-d" : "-e") \(to) ] || { echo '같은 이름이 이미 있음' >&2; exit 1; }; mv -f -- \(Adb.quote(source)) \(to)"
     }
 
     // MARK: 휴대폰으로 보내기
@@ -531,7 +547,7 @@ final class Store {
             try check()
             hafs.log("보내는 중: \(name) (\(sizeText(size)))")
             parts.add(part)
-            try adb.send(staged.file, size: size, to: part, mtime: mtime.phoneTime) { sent in
+            try adb.send(size: size, to: part, mtime: mtime.phoneTime, read: staged.file.read) { sent in
                 lock.sync { staged.sent = sent }
                 try check()
             }
@@ -539,7 +555,7 @@ final class Store {
             let final = try phoneLock.sync {
                 try check()
                 let (final, replacing) = lock.sync { (path(node), node.onPhone) }
-                try adb.shell(Self.move(part, final, replacing: replacing))
+                try adb.move(part, to: final, replacing: replacing)
                 lock.sync { node.onPhone = true; node.parent.changes += 1 } // 이름을 바꾸기 전에 읽은 목록을 버리게 한다.
                 return final
             }

@@ -9,29 +9,50 @@ let usage = """
   hafs stop                         남은 전송을 마치고 안전하게 꺼내기
   hafs stop --force                 멈췄을 때 강제로 꺼내기
 
-  start에 더할 수 있는 것: --serial <기기 번호>  --adb <adb 위치>
+  start에 더할 수 있는 것
+    --hidden                        Finder에 보이지 않게 연결 (시험용)
+    --no-mount                      연결하지 않고 서버만 켜기 (시험용)
+
+연결하지 않고 바로 쓰는 명령 (경로는 /sdcard 기준, --json으로 기계가 읽는 출력)
+
+  hafs devices                      연결된 휴대폰 목록
+  hafs ls [폴더] [--limit N] [--offset N]
+  hafs push <맥 파일>... <폴더>      휴대폰에 넣기 (--overwrite: 같은 이름 덮어쓰기)
+  hafs pull <경로>... <맥 폴더>      맥으로 가져오기 (--overwrite)
+  hafs mkdir <폴더>
+  hafs mv <경로> <새 경로>           이름 바꾸기와 옮기기
+  hafs rm <경로>... --confirm        되돌릴 수 없는 삭제 (폴더는 --recursive도 필요)
+  hafs mcp                          AI 프로그램이 쓰는 MCP 서버 (표준 입출력)
+
+  모든 명령에 더할 수 있는 것
+    --serial <기기 번호>             여러 대일 때 고르기 (에뮬레이터는 반드시 지정)
+    --adb <adb 위치>
+    --test-folder <이름>             시험 폴더 안에서만 동작
+
+종료 코드: 0 성공, 1 실패, 2 잘못된 사용법, 3 삭제 확인 필요
 """
 
+/// 값을 받는 옵션, 값이 없는 옵션, 나머지 인자로 나눈다.
 struct Options {
-    var testFolder: String?, all = false, serial: String?, adb: String?
+    private static let valued: Set<String> = ["--test-folder", "--serial", "--adb", "--limit", "--offset"]
+    private var values: [String: String] = [:]
+    private var flags: Set<String> = []
+    private(set) var rest: [String] = []
 
-    init(_ arguments: [String]) throws {
-        var rest = arguments[...]
-        func value(_ name: String) throws -> String {
-            guard let value = rest.popFirst() else { throw Failure("\(name) 다음에 값이 필요합니다.") }
-            return value
+    init(_ arguments: [String], allowed: Set<String>) throws {
+        var remaining = arguments[...]
+        while let argument = remaining.popFirst() {
+            if argument == "--" { rest += remaining; return }
+            guard argument.hasPrefix("--") else { rest.append(argument); continue }
+            guard allowed.union(["--test-folder", "--serial", "--adb"]).contains(argument) else { throw Failure("모르는 옵션: \(argument)", code: 2) }
+            guard Self.valued.contains(argument) else { flags.insert(argument); continue }
+            guard let value = remaining.popFirst() else { throw Failure("\(argument) 다음에 값이 필요합니다.", code: 2) }
+            values[argument] = value
         }
-        while let argument = rest.popFirst() {
-            switch argument {
-            case "--test-folder": testFolder = try value(argument)
-            case "--all": all = true
-            case "--serial": serial = try value(argument)
-            case "--adb": adb = try value(argument)
-            default: throw Failure("모르는 옵션: \(argument)\n\n\(usage)")
-            }
-        }
-        guard (testFolder != nil) != all else { throw Failure("--test-folder <이름>과 --all 가운데 하나를 고르세요.") }
     }
+
+    subscript(_ name: String) -> String? { values[name] }
+    func has(_ flag: String) -> Bool { flags.contains(flag) }
 }
 
 func findAdb(_ given: String?) -> String? {
@@ -47,11 +68,10 @@ func isDirectory(_ path: String) -> Bool {
 }
 
 func findPhone(_ serial: String?) throws -> Adb {
-    func matching() throws -> [(serial: String, state: String)] { try Adb.usbDevices().filter { serial == nil || $0.serial == serial } }
-    var phones = try matching()
+    var phones = try Adb.devices(serial: serial)
     for _ in 0..<5 where phones.isEmpty { // adb 서버를 막 켠 직후에는 휴대폰이 조금 늦게 잡힌다.
         sleep(1)
-        phones = try matching()
+        phones = try Adb.devices(serial: serial)
     }
     guard let phone = phones.first else { throw Failure("USB로 연결된 휴대폰이 없습니다. USB 디버깅이 켜져 있는지 확인하세요.") }
     guard phones.count == 1 else { throw Failure("휴대폰이 여러 대입니다. --serial로 고르세요: \(phones.map(\.serial).joined(separator: ", "))") }
@@ -78,21 +98,28 @@ func openTestFolder(_ name: String, _ adb: Adb) throws -> String {
     return path
 }
 
+func connect(_ options: Options) throws -> (Adb, root: String) {
+    try Adb.ensureServer(adbPath: findAdb(options["--adb"]))
+    let adb = try findPhone(options["--serial"])
+    return (adb, try options["--test-folder"].map { try openTestFolder($0, adb) } ?? "/sdcard")
+}
+
 var signals: [DispatchSourceSignal] = []
 
 func start(_ arguments: [String]) throws -> Never {
-    let options = try Options(arguments)
+    let options = try Options(arguments, allowed: ["--all", "--hidden", "--no-mount"])
+    let mount = !options.has("--no-mount")
+    guard options.rest.isEmpty, (options["--test-folder"] != nil) != options.has("--all") else {
+        throw Failure("--test-folder <이름>과 --all 가운데 하나를 고르세요.", code: 2)
+    }
     guard getuid() != 0 else { throw Failure("sudo 없이 실행하세요.") }
     guard Control.send("status", timeout: 5) == nil else { throw Failure("이미 켜져 있습니다. hafs status로 확인하세요.") }
-    let adbPath = findAdb(options.adb)
+    let (adb, root) = try connect(options)
     chdir("/")
     try Mounter.prepare()
     signal(SIGPIPE, SIG_IGN)
-    try Adb.ensureServer(adbPath: adbPath)
-    let adb = try findPhone(options.serial)
-    let root = try options.testFolder.map { try openTestFolder($0, adb) } ?? "/sdcard"
     let session = try Session(adb: adb, root: root)
-    try session.start()
+    try session.start(mount: mount, hidden: options.has("--hidden"))
     signals = [SIGINT, SIGTERM, SIGHUP].map { number in
         signal(number, SIG_IGN)
         let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
@@ -100,6 +127,7 @@ func start(_ arguments: [String]) throws -> Never {
         source.resume()
         return source
     }
+    guard mount else { dispatchMain() }
     log("연결했습니다. 휴대폰의 \(root) → \(Mounter.point)")
     log("Finder에서 보려면 다른 터미널에서: open ~/hafs/Phone")
     dispatchMain()
@@ -125,9 +153,12 @@ do {
     case "status": print(Control.send("status", timeout: 5) ?? "켜져 있지 않거나 응답이 없습니다.")
     case "stop": try stop(force: arguments.dropFirst().first == "--force")
     case "__guard": Mounter.runGuard()
-    default: print(usage)
+    case "mcp": try McpServer(Options(Array(arguments.dropFirst()), allowed: [])).run()
+    case let name? where Command.names.contains(name): exit(Command.run(name, Array(arguments.dropFirst())))
+    case nil, "help", "--help": print(usage)
+    case let name?: throw Failure("모르는 명령: \(name)\n\n\(usage)", code: 2)
     }
 } catch {
     FileHandle.standardError.write(Data("\(error)\n".utf8))
-    exit(1)
+    exit((error as? Failure)?.code ?? 1)
 }

@@ -59,10 +59,11 @@ final class Adb {
         }
     }
 
-    /// 에뮬레이터와 무선 연결은 뺀다.
-    static func usbDevices() throws -> [(serial: String, state: String)] {
+    /// 번호를 지정하면 그 기기만, 아니면 에뮬레이터와 무선 연결을 뺀 휴대폰을 찾는다.
+    static func devices(serial: String?) throws -> [(serial: String, state: String)] {
         parseDevices(try block(open("host:devices", timeout: 5))).filter {
-            !$0.serial.hasPrefix("emulator-") && !$0.serial.contains(":") && !$0.serial.contains("_adb-tls")
+            if let serial { return $0.serial == serial }
+            return !$0.serial.hasPrefix("emulator-") && !$0.serial.contains(":") && !$0.serial.contains("_adb-tls")
         }
     }
 
@@ -128,6 +129,12 @@ final class Adb {
         }
     }
 
+    /// 우리가 모르는 사이 휴대폰에 생긴 파일은 덮어쓰지 않는다. 목적지가 폴더면 그 안으로 들어가 버리므로 역시 막는다.
+    func move(_ source: String, to destination: String, replacing: Bool) throws {
+        let to = Self.quote(destination)
+        try shell("[ ! \(replacing ? "-d" : "-e") \(to) ] || { echo '같은 이름이 이미 있음' >&2; exit 1; }; mv -f -- \(Self.quote(source)) \(to)")
+    }
+
     // MARK: 파일 전송 규격
 
     private static func syncRequest(_ id: String, _ path: String) throws -> Data {
@@ -174,13 +181,13 @@ final class Adb {
     }
 
     /// 크기를 미리 알릴 필요가 없는 조각 전송이라 4GB가 넘어도 된다. 휴대폰이 받았다고 답해야 끝난다.
-    func send(_ file: LocalFile, size: UInt64, to path: String, mtime: UInt32, progress: (UInt64) throws -> Void) throws {
+    func send(size: UInt64, to path: String, mtime: UInt32, read: (UInt64, Int) throws -> Data, progress: (UInt64) throws -> Void = { _ in }) throws {
         try withDevice("sync:", timeout: 30) { socket in
             try socket.write(Self.syncRequest("SEND", "\(path),\(0o100644)"))
             var offset: UInt64 = 0
             while offset < size {
-                let data = try file.read(offset: offset, count: Int(min(UInt64(Self.chunk), size - offset)))
-                guard !data.isEmpty else { throw Failure("임시 파일이 전송 중에 짧아짐") }
+                let data = try read(offset, Int(min(UInt64(Self.chunk), size - offset)))
+                guard !data.isEmpty else { throw Failure("보내는 중에 파일이 짧아짐") }
                 try socket.write(Data("DATA".utf8) + Data(littleEndian: UInt32(data.count)) + data)
                 offset += UInt64(data.count)
                 try progress(offset)

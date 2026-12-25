@@ -31,14 +31,18 @@ final class Session {
         server = try NFSServer(store: store)
     }
 
-    func start() throws {
+    func start(mount: Bool, hidden: Bool) throws {
         do {
             guard (try? store.freeSpace()) != nil else { throw Failure("휴대폰의 남은 용량을 읽지 못해 연결하지 않았습니다.") }
             server.start()
             guardPipe = try Mounter.startGuard()
             try "\(getpid())".write(to: Self.pidFile, atomically: true, encoding: .utf8)
-            try Mounter.mount(port: server.port, path: server.exportPath)
-            server.closeMounting()
+            if mount {
+                try Mounter.mount(port: server.port, path: server.exportPath, hidden: hidden)
+                server.closeMounting()
+            } else {
+                log("서버만 켰습니다. 포트 \(server.port) 경로 \(server.exportPath)")
+            }
             try Control.serve(self)
         } catch {
             Mounter.forceUnmount()
@@ -51,8 +55,9 @@ final class Session {
         timer.setEventHandler { [self] in
             store.tick()
             // Finder에서 꺼냈으면 남은 전송을 마치고 끝낸다.
-            if !ejected && !Mounter.isMounted {
+            if mount && !ejected && !Mounter.isMounted {
                 ejected = true
+                log("볼륨이 밖에서 꺼졌습니다.")
                 Thread.detachNewThread { self.leave(self.stop(force: false)) }
             }
         }
