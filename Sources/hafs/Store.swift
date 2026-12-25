@@ -17,7 +17,7 @@ extension NFSStatus: CustomStringConvertible {
     }
 }
 
-/// 휴대폰에 아직 저장되지 않은 내용
+/// 기기에 아직 저장되지 않은 내용
 final class Staged {
     let file: LocalFile
     var version = 0          // 쓸 때마다 늘어난다. 보내는 중에 바뀌었는지 알아낸다.
@@ -34,7 +34,7 @@ final class Staged {
 
 final class Node {
     let id: UInt64
-    var name: String         // 휴대폰에 있는 그대로의 이름
+    var name: String         // 기기에 있는 그대로의 이름
     var parent: Node!        // 지울 때 children을 비워 서로 붙잡지 않게 한다.
     let isDirectory: Bool
     var size: UInt64 = 0
@@ -88,7 +88,7 @@ extension Date {
     var phoneTime: UInt32 { UInt32(clamping: Int64(timeIntervalSince1970)) }
 }
 
-/// 휴대폰에서 받는 파일. 앞부분이 도착하는 대로 읽을 수 있다.
+/// 기기에서 받는 파일. 앞부분이 도착하는 대로 읽을 수 있다.
 final class Download {
     private let condition = NSCondition()
     private var received: UInt64 = 0
@@ -130,8 +130,8 @@ final class Download {
     }
 }
 
-/// 휴대폰 폴더의 모습을 기억하고, 읽기와 쓰기를 adb 작업으로 바꾼다.
-/// 잠금 순서: `phoneLock`(휴대폰을 바꾸는 작업) 다음에 `lock`(기억한 내용). `lock`을 쥔 채 휴대폰과 통신하지 않는다.
+/// 기기 폴더의 모습을 기억하고, 읽기와 쓰기를 adb 작업으로 바꾼다.
+/// 잠금 순서: `phoneLock`(기기를 바꾸는 작업) 다음에 `lock`(기억한 내용). `lock`을 쥔 채 기기와 통신하지 않는다.
 final class Store {
     static let ownPrefix = ".hafs-"
     let adb: Adb
@@ -150,8 +150,7 @@ final class Store {
     private var nextID: UInt64 = 10
     private var offline = false
     private var draining = false
-    private var savedCount = 0
-    private(set) var sentBytes: UInt64 = 0 // 늘어나는지만 본다. 휴대폰이 살아 있다는 표시다.
+    private(set) var sentBytes: UInt64 = 0 // 늘어나는지만 본다. 기기가 살아 있다는 표시다.
     // 전송 화면에 보이는 묶음. 보낼 것이 없다가 새로 생기면 처음부터 다시 센다.
     private var idle = true
     private var batchCount = 0
@@ -159,6 +158,8 @@ final class Store {
     private var recent: [Transfer] = []
     /// 묶음을 모두 저장했을 때 파일 수와 함께 부른다.
     var onSaved: (Int) -> Void = { _ in }
+    /// 숨은 이름이라 만들지 않았을 때 그 이름과 함께 부른다.
+    var onRefused: (String) -> Void = { _ in }
 
     init(adb: Adb, root: String, session: URL, parts: PartList) {
         self.adb = adb; self.root = root; self.session = session; self.parts = parts
@@ -177,6 +178,9 @@ final class Store {
         name == ".DS_Store" || name.hasPrefix("._") || name == ".apdisk"
     }
 
+    /// 사용자가 넣지 않아도 macOS가 볼륨마다 스스로 만들어 보는 이름
+    private static let systemNames: Set = [".Trashes", ".fseventsd", ".Spotlight-V100", ".TemporaryItems", ".DocumentRevisions-V100"]
+
     private func path(_ node: Node) -> String {
         node === rootNode ? root : path(node.parent) + "/" + node.name
     }
@@ -190,7 +194,7 @@ final class Store {
         let name = name.precomposedStringWithCanonicalMapping
         guard !name.isEmpty, name != ".", name != ".." else { throw NFSStatus.inval }
         guard !name.unicodeScalars.contains(where: Self.refused) else {
-            hafs.log("휴대폰이 받지 않는 문자(\" * : < > ? \\ | 와 줄바꿈 등)가 이름에 있어 거절함: \(name.debugDescription)")
+            hafs.log("기기가 받지 않는 문자(\" * : < > ? \\ | 와 줄바꿈 등)가 이름에 있어 거절함: \(name.debugDescription)")
             throw NFSStatus.inval
         }
         guard name.utf8.count <= 255 else { throw NFSStatus.nametoolong }
@@ -199,7 +203,12 @@ final class Store {
 
     private func checkAccess(_ dir: Node, _ name: String) throws {
         let path = lock.sync { self.path(dir) + "/" + name }
-        guard Access.allows(path) else { hafs.log("시스템 파일이나 앱 내부 파일의 이름이라 거절함: \(path)"); throw NFSStatus.inval } // acces면 Finder가 관리자 암호를 묻는다.
+        guard Access.allows(path) else {
+            hafs.log("시스템 파일이나 앱 내부 파일의 이름이라 거절함: \(path)")
+            if !Self.systemNames.contains(name) { onRefused(name) }
+            // 만들지 않고 성공으로 답하면, Finder의 「옮기기」가 하나뿐인 원본을 지운다. acces면 Finder가 관리자 암호를 묻는다.
+            throw NFSStatus.inval
+        }
     }
 
     private func makeNode(_ name: String, in parent: Node, isDirectory: Bool) -> Node {
@@ -229,7 +238,7 @@ final class Store {
         }
     }
 
-    /// 휴대폰 쪽 오류를 맥이 아는 오류로 바꾸고 까닭을 남긴다.
+    /// 기기 쪽 오류를 맥이 아는 오류로 바꾸고 까닭을 남긴다.
     @discardableResult
     private func phone<T>(_ body: () throws -> T) throws -> T {
         do { return try body() } catch let status as NFSStatus { throw status } catch {
@@ -285,7 +294,7 @@ final class Store {
             var node = dir.children?[key]
             if let old = node, old.isDirectory != entry.isDirectory { forget(old); node = nil }
             let found = node ?? makeNode(entry.name, in: dir, isDirectory: entry.isDirectory)
-            // 보내기 전인 파일과 같은 이름이 휴대폰에 새로 생겼으면 남의 파일로 보고, 보낼 때 덮어쓰지 않는다.
+            // 보내기 전인 파일과 같은 이름이 기기에 새로 생겼으면 남의 파일로 보고, 보낼 때 덮어쓰지 않는다.
             if found.staged == nil { found.onPhone = true }
             let time = Date(timeIntervalSince1970: TimeInterval(entry.mtime))
             if entry.isDirectory {
@@ -326,7 +335,7 @@ final class Store {
 
     func displayName(_ node: Node) -> String { lock.sync { node.name.precomposedStringWithCanonicalMapping } }
 
-    /// 열어 둔 폴더에 휴대폰이 새로 만든 파일이 있는지 본다.
+    /// 열어 둔 폴더에 기기가 새로 만든 파일이 있는지 본다.
     func refresh(_ node: Node) throws {
         if node.isDirectory && lock.sync({ node.children != nil }) { try load(node) }
     }
@@ -411,7 +420,7 @@ final class Store {
         try edit(node) { try $0.file.truncate(size) }
     }
 
-    /// 아직 보내기 전이면 전송에 실어 보내고, 이미 저장됐으면 휴대폰의 시각만 고친다.
+    /// 아직 보내기 전이면 전송에 실어 보내고, 이미 저장됐으면 기기의 시각만 고친다.
     func setTime(_ node: Node, _ time: Date) throws {
         guard !node.isDirectory else { return }
         let path: String? = lock.sync {
@@ -426,7 +435,7 @@ final class Store {
         do { try adb.shell("touch -c -m -d @\(time.phoneTime) -- \"$1\"", [path]) } catch { hafs.log("수정 시각을 바꾸지 못함: \(error)") }
     }
 
-    /// 여기서는 맥의 임시 보관까지만 끝난다. 휴대폰 저장은 뒤이어 하고 따로 알린다.
+    /// 여기서는 맥의 임시 보관까지만 끝난다. 기기 저장은 뒤이어 하고 따로 알린다.
     func commit(_ node: Node) {
         lock.sync { node.staged?.committed = true }
     }
@@ -450,7 +459,7 @@ final class Store {
         }
     }
 
-    // MARK: 휴대폰을 바꾸는 작업
+    // MARK: 기기를 바꾸는 작업
 
     func mkdir(_ dir: Node, _ name: String) throws -> Node {
         let name = try Self.validName(name)
@@ -478,7 +487,7 @@ final class Store {
         try jobs.run("remove \(dir.id) \(name)") { [self] in
             let node = try lookup(dir, name)
             guard node.isDirectory == directory else { throw directory ? NFSStatus.notdir : NFSStatus.isdir }
-            // macOS는 파일마다 ._ 파일을 만들었다 지운다. 보낼 일이 없는 파일이므로 휴대폰 작업이 끝나기를 기다리지 않는다.
+            // macOS는 파일마다 ._ 파일을 만들었다 지운다. 보낼 일이 없는 파일이므로 기기 작업이 끝나기를 기다리지 않는다.
             let local = lock.sync { () -> Bool in
                 if node.localOnly { forget(node) }
                 return node.localOnly
@@ -531,7 +540,7 @@ final class Store {
                     }
                 }
                 lock.sync {
-                    // 아직 보내지 않은 파일이 휴대폰의 파일을 대신하면, 보낸 뒤 이름을 바꿀 때 덮어쓴다.
+                    // 아직 보내지 않은 파일이 기기의 파일을 대신하면, 보낸 뒤 이름을 바꿀 때 덮어쓴다.
                     let replaced = target?.onPhone == true
                     if let target { forget(target) }
                     node.parent.drop(node)
@@ -545,7 +554,7 @@ final class Store {
         }
     }
 
-    // MARK: 휴대폰으로 보내기
+    // MARK: 기기로 보내기
 
     /// 0.5초마다 불린다. 다 쓴 파일을 찾아 보내기 줄에 세운다.
     func tick() {
@@ -609,12 +618,11 @@ final class Store {
                 node.size = size
                 node.mtime = Date(timeIntervalSince1970: latest.timeIntervalSince1970.rounded(.down))
                 node.staged = nil
-                savedCount += 1
                 batchCount += 1
                 batchBytes += size
                 recent.insert(Transfer(id: "\(node.id)", name: name, state: .done, done: size, size: size), at: 0)
                 if recent.count > Self.shown { recent.removeLast() }
-                hafs.log("휴대폰 저장 완료: \(final) (\(sizeText(size)))")
+                hafs.log("기기 저장 완료: \(final) (\(sizeText(size)))")
             }
         } catch {
             // 보내는 사이 폴더 이름이 바뀌었으면 임시 파일도 새 폴더에 있다.
@@ -670,7 +678,7 @@ final class Store {
         }
     }
 
-    /// 볼륨을 거치지 않고 휴대폰을 바꾼 뒤, 아는 목록을 다시 읽게 한다.
+    /// 볼륨을 거치지 않고 기기를 바꾼 뒤, 아는 목록을 다시 읽게 한다.
     func reload() {
         lock.sync {
             for node in nodes.values where node.isDirectory { node.loadedAt = .distantPast; node.changes += 1; node.changedAt = .distantPast }
@@ -688,18 +696,6 @@ final class Store {
     func goOffline() {
         lock.sync { offline = true }
         adb.goOffline()
-    }
-
-    func status() -> String {
-        lock.sync {
-            let waiting = unsent.map { node -> String in
-                let staged = node.staged!
-                let state = staged.failure.map { "실패: \($0)" } ?? (staged.uploading ? "\(sizeText(staged.sent)) / \(sizeText(staged.file.size))" : "기다리는 중")
-                return "  \(node.name)  \(state)"
-            }
-            let head = waiting.isEmpty ? "모두 휴대폰에 저장됨. 케이블을 뽑기 전에 hafs stop으로 꺼내세요." : "아직 저장되지 않은 파일 \(waiting.count)개. 케이블을 뽑지 마세요."
-            return ([offline ? "휴대폰 연결이 끊겼습니다." : head, "이번에 저장한 파일: \(savedCount)개"] + waiting).joined(separator: "\n")
-        }
     }
 
     /// 보내지 못한 파일을 맥의 따로 정한 폴더에 남긴다.
@@ -725,7 +721,7 @@ final class Store {
         guard let known = lock.sync({ space }) else { return try readSpace() }
         if known.at.timeIntervalSinceNow > -10 { return known.value }
         do { return try readSpace(patience: 1) } catch NFSStatus.jukebox {
-            lock.sync { space = (Date(), known.value) } // 휴대폰이 늦으면 아는 값으로 답한다.
+            lock.sync { space = (Date(), known.value) } // 기기가 늦으면 아는 값으로 답한다.
             return known.value
         }
     }
@@ -774,7 +770,7 @@ struct Progress: Codable, Equatable {
     var fraction = 1.0
 }
 
-/// 휴대폰의 메모리에만 있던 내용까지 저장 장치에 쓴다. 여러 전송이 한꺼번에 기다리면 한 번으로 함께 끝낸다.
+/// 기기의 메모리에만 있던 내용까지 저장 장치에 쓴다. 여러 전송이 한꺼번에 기다리면 한 번으로 함께 끝낸다.
 final class Flusher {
     private let adb: Adb
     private let lock = NSLock(), running = NSLock()
@@ -793,7 +789,7 @@ final class Flusher {
     }
 }
 
-/// 끊긴 전송이 휴대폰에 남긴 임시 파일의 목록. 다음에 켤 때 이 목록에 있는 것만 지운다.
+/// 끊긴 전송이 기기에 남긴 임시 파일의 목록. 다음에 켤 때 이 목록에 있는 것만 지운다.
 final class PartList {
     private let url: URL
     private let lock = NSLock()

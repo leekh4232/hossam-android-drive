@@ -50,7 +50,7 @@ def digest(path):
 def saved(timeout=60):
     end = time.time() + timeout
     while time.time() < end:
-        if "모두 휴대폰에 저장됨" in hafs("status"): return True
+        if "에 저장됨. 케이블을" in hafs("status"): return True
         time.sleep(0.2)
     return False
 
@@ -80,27 +80,27 @@ def basic():
     for n in names: open(f"{WORK}/묶음/{n}", "w").write(n)
     code, out, took = run("/bin/cp", big, POINT); check("cp로 넣기", code == 0, f"{took:.2f}초 {out}")
     code, out, took = run("/bin/cp", "-R", f"{WORK}/묶음", POINT); check("cp -R로 폴더 넣기", code == 0, out)
-    check("휴대폰 저장 완료", saved())
-    check("휴대폰 내용 일치", shell(f"sha256sum '{ROOT}/보낼 파일 20MB.bin'").split()[0].decode() == digest(big))
+    check("기기 저장 완료", saved())
+    check("기기 내용 일치", shell(f"sha256sum '{ROOT}/보낼 파일 20MB.bin'").split()[0].decode() == digest(big))
     on_phone = shell(f"ls -a '{ROOT}/묶음'").decode()
-    check("이름이 휴대폰에 그대로 있음", all(unicodedata.normalize("NFC", n) in on_phone for n in names))
+    check("이름이 기기에 그대로 있음", all(unicodedata.normalize("NFC", n) in on_phone for n in names))
     code, out, _ = run("/bin/ls", f"{POINT}/묶음"); check("ls로 보기", code == 0 and len(out.splitlines()) == 5, out if code else "")
     code, out, _ = run("/bin/cp", "-R", f"{POINT}/묶음", f"{WORK}/받음"); check("폴더 가져오기", code == 0, out)
     contents = lambda d: sorted((unicodedata.normalize("NFC", n), open(f"{d}/{n}", "rb").read()) for n in os.listdir(d))
     check("가져온 폴더 일치", contents(f"{WORK}/묶음") == contents(f"{WORK}/받음"))
     shell(f"head -c 30000000 /dev/urandom > {ROOT}/phone.bin"); time.sleep(6)
-    code, out, took = run("/bin/cp", f"{POINT}/phone.bin", WORK); check("휴대폰에서 만든 파일 가져오기", code == 0, f"{took:.2f}초 {out}")
+    code, out, took = run("/bin/cp", f"{POINT}/phone.bin", WORK); check("기기에서 만든 파일 가져오기", code == 0, f"{took:.2f}초 {out}")
     check("가져온 내용 일치", digest(f"{WORK}/phone.bin").encode() == shell(f"sha256sum {ROOT}/phone.bin").split()[0])
     check("이름 바꾸기", run("/bin/mv", f"{POINT}/phone.bin", f"{POINT}/바꾼 이름.bin")[0] == 0 and "바꾼 이름.bin" in shell(f"ls {ROOT}").decode())
     check("새 폴더", run("/bin/mkdir", f"{POINT}/새 폴더")[0] == 0)
     check("폴더로 이동", run("/bin/mv", f"{POINT}/바꾼 이름.bin", f"{POINT}/새 폴더")[0] == 0 and "바꾼" in shell(f"ls '{ROOT}/새 폴더'").decode())
     check("덧붙이기", run("/bin/sh", "-c", f'echo 끝 >> "{POINT}/묶음/한글 이름.txt"')[0] == 0 and saved() and shell(f"cat '{ROOT}/묶음/한글 이름.txt'").decode() == "한글 이름.txt끝\n")
-    check("휴대폰이 받지 않는 문자는 바로 오류", run("/usr/bin/touch", f"{POINT}/a?b")[0] != 0)
+    check("기기가 받지 않는 문자는 바로 오류", run("/usr/bin/touch", f"{POINT}/a?b")[0] != 0)
     run("/usr/bin/touch", f"{POINT}/.DS_Store", f"{POINT}/._x")
     code, out, _ = run("/bin/rm", "-r", f"{POINT}/묶음", f"{POINT}/새 폴더"); check("폴더째 삭제", code == 0 and "묶음" not in shell(f"ls {ROOT}").decode(), out)
     code, out, _ = run("/bin/df", "-h", POINT); check("남은 용량", code == 0, out.splitlines()[-1])
     time.sleep(2)
-    check("맥 전용 파일이 휴대폰에 없음", not shell(f"find {ROOT} -name .DS_Store -o -name '._*'").strip())
+    check("맥 전용 파일이 기기에 없음", not shell(f"find {ROOT} -name .DS_Store -o -name '._*'").strip())
 
 
 def big():
@@ -109,8 +109,8 @@ def big():
     code, out, took = run("/bin/cp", path, POINT, timeout=600)
     check(f"{SIZE}MB 맥에 임시 보관", code == 0, f"{took:.1f}초, {size / took / 1e6:.0f}MB/s {out}")
     start = time.time(); ok = saved(900); took2 = time.time() - start
-    check("휴대폰 저장 완료", ok, f"복사 뒤 {took2:.1f}초, 처음부터 {size / (took + took2) / 1e6:.0f}MB/s")
-    check("휴대폰 내용 일치", shell(f"sha256sum '{ROOT}/큰 파일.bin'", 600).split()[0].decode() == want)
+    check("기기 저장 완료", ok, f"복사 뒤 {took2:.1f}초, 처음부터 {size / (took + took2) / 1e6:.0f}MB/s")
+    check("기기 내용 일치", shell(f"sha256sum '{ROOT}/큰 파일.bin'", 600).split()[0].decode() == want)
     os.remove(path)
     code, out, took = run("/bin/cp", f"{POINT}/큰 파일.bin", path, timeout=600)
     check("가져오기", code == 0, f"{took:.1f}초, {size / took / 1e6:.0f}MB/s {out}")
@@ -125,7 +125,7 @@ def folder():
     code, out, took = run("/bin/cp", "-R", f"{POINT}/many", WORK, timeout=300); check("2천 개 가져오기", len(os.listdir(f"{WORK}/many")) == 2000, f"{took:.1f}초 {out[:200]}")
     code, out, took = run("/bin/cp", "-R", f"{WORK}/many", f"{POINT}/back", timeout=300); check("2천 개 넣기(맥 보관)", code == 0, f"{took:.1f}초 {out[:200]}")
     start = time.time(); ok = saved(600)
-    check("2천 개 휴대폰 저장", ok and int(shell(f"ls {ROOT}/back | wc -l")) == 2000, f"{time.time() - start:.1f}초")
+    check("2천 개 기기 저장", ok and int(shell(f"ls {ROOT}/back | wc -l")) == 2000, f"{time.time() - start:.1f}초")
     code, out, took = run("/bin/rm", "-r", f"{POINT}/many", timeout=600); check("2천 개 삭제", code == 0, f"{took:.1f}초 {out[:200]}")
 
 
@@ -149,7 +149,7 @@ class Poke:
 def soak():
     """계속 쓰면서 켜 두어, 볼륨이 스스로 빠지거나 느려지지 않는지 본다."""
     poke = Poke(write=True); time.sleep(SIZE)
-    check(f"{SIZE}초 동안 볼륨 유지", mounted()); poke.report(10); check("휴대폰 저장 완료", saved())
+    check(f"{SIZE}초 동안 볼륨 유지", mounted()); poke.report(10); check("기기 저장 완료", saved())
 
 
 def interrupted(break_it, limit):
@@ -184,17 +184,17 @@ def crash():
 
 
 def freeze():
-    """연결된 채 얼어붙은 휴대폰. 아무것도 하지 않아도 60초 남짓 뒤 스스로 꺼내야 한다."""
+    """연결된 채 얼어붙은 기기. 아무것도 하지 않아도 60초 남짓 뒤 스스로 꺼내야 한다."""
     pid = emulator()
     try: rescued(interrupted(lambda: os.kill(pid, signal.SIGSTOP), 90))
     finally: os.kill(pid, signal.SIGCONT)
 
 
 def replug():
-    """휴대폰은 켜진 채 연결만 끊긴 경우. 다시 켜면 남은 임시 파일을 치우는지도 본다."""
+    """기기는 켜진 채 연결만 끊긴 경우. 다시 켜면 남은 임시 파일을 치우는지도 본다."""
     global server
     rescued(interrupted(lambda: subprocess.run([ADB, "-s", SERIAL, "reconnect"]), 60))
-    print("      끊긴 직후 휴대폰의 임시 파일:", shell(f"ls -a {ROOT} | grep part").decode().split() or "없음")
+    print("      끊긴 직후 기기의 임시 파일:", shell(f"ls -a {ROOT} | grep part").decode().split() or "없음")
     server = subprocess.Popen([HAFS, "start", "--serial", SERIAL, "--test-folder", FOLDER, "--hidden"], stdout=log, stderr=log, start_new_session=True)
     check("다시 연결", wait(mounted, 20) is not None)
     check("남은 임시 파일 정리", not shell(f"ls -a {ROOT} | grep part").strip())
@@ -211,8 +211,8 @@ def finder():
     os.mkdir(f"{WORK}/받음")
     for name in ("파인더 20MB.bin", "한글 이름.txt"):
         code, out, took = tell(f'duplicate {item(f"{WORK}/{name}")} to {item(POINT)}'); check(f"Finder로 넣기: {name}", code == 0, f"{took:.1f}초 {out if code else ''}")
-    check("휴대폰 저장 완료", saved())
-    check("휴대폰 내용 일치", shell(f"sha256sum '{ROOT}/파인더 20MB.bin'").split()[0].decode() == digest(path))
+    check("기기 저장 완료", saved())
+    check("기기 내용 일치", shell(f"sha256sum '{ROOT}/파인더 20MB.bin'").split()[0].decode() == digest(path))
     code, out, _ = tell(f'set name of {item(POINT + "/한글 이름.txt")} to "바꾼 이름.txt"'); check("Finder로 이름 바꾸기", code == 0 and "바꾼 이름.txt" in shell(f"ls {ROOT}").decode(), out)
     code, out, _ = tell(f'make new folder at {item(POINT)} with properties {{name:"새 모음"}}'); check("Finder로 새 폴더", code == 0 and "새 모음" in shell(f"ls {ROOT}").decode(), out if code else "")
     code, out, _ = tell(f'move {item(POINT + "/바꾼 이름.txt")} to {item(POINT + "/새 모음")}'); check("Finder로 옮기기", code == 0 and "바꾼" in shell(f"ls '{ROOT}/새 모음'").decode(), out if code else "")
@@ -220,7 +220,7 @@ def finder():
     print("      Finder가 보는 볼륨:", tell("get {name, format, ejectable, local volume, capacity, free space} of every disk")[1])
     code, out, took = tell(f'delete {item(POINT + "/새 모음")}', 20); time.sleep(1)
     left = shell(f"ls -a {ROOT}").decode().split("\n"); check("Finder로 삭제", code == 0 and "새 모음" not in left, f"{took:.1f}초 {out} 남은 것 {left}")
-    check("맥 전용 파일이 휴대폰에 없음", not shell(f"find {ROOT} -name .DS_Store -o -name '._*'").strip())
+    check("맥 전용 파일이 기기에 없음", not shell(f"find {ROOT} -name .DS_Store -o -name '._*'").strip())
 
 
 def finder_cut():
@@ -272,7 +272,7 @@ try:
         globals()[WHAT.replace("-", "_")]()
         if WHAT in ("basic", "big", "folder", "finder", "soak"):
             out = hafs("stop"); check("정상 종료", "볼륨을 꺼냈습니다" in out and not mounted(), out if mounted() else "")
-            check("임시 파일이 휴대폰에 없음", not shell(f"find {ROOT} -name '.hafs-*.part'").strip())
+            check("임시 파일이 기기에 없음", not shell(f"find {ROOT} -name '.hafs-*.part'").strip())
 finally:
     if mounted(): print("뒷정리: 강제로 꺼냄", hafs("stop", "--force"))
     dog.terminate()

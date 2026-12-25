@@ -28,6 +28,8 @@ func sizeText(_ bytes: UInt64) -> String {
     ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
 }
 
+func fileSize(_ url: URL) -> UInt64 { UInt64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
+
 /// 제한 시간이 있는 소켓. 상대가 답하지 않으면 기다리지 않고 오류를 낸다.
 final class Socket {
     let fd: Int32
@@ -165,7 +167,7 @@ final class LocalFile {
         keep = true
     }
 
-    /// 휴대폰에 보내지 못한 파일을 사용자가 찾을 수 있는 자리로 옮긴다.
+    /// 기기에 보내지 못한 파일을 사용자가 찾을 수 있는 자리로 옮긴다.
     func moveOut(to target: URL) throws {
         try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
         try FileManager.default.moveItem(at: url, to: target)
@@ -197,7 +199,7 @@ func run(_ path: String, _ arguments: [String], timeout: TimeInterval) -> (statu
     return (process.terminationStatus, text.trimmingCharacters(in: .whitespacesAndNewlines))
 }
 
-/// 오래 걸리는 휴대폰 작업을 맡는다. 제한 시간을 넘기면 `jukebox`(잠시 뒤 다시)로 답하고,
+/// 오래 걸리는 기기 작업을 맡는다. 제한 시간을 넘기면 `jukebox`(잠시 뒤 다시)로 답하고,
 /// 맥이 같은 요청을 다시 보내면 이미 돌고 있는 작업의 결과를 준다.
 final class Jobs {
     private final class Job {

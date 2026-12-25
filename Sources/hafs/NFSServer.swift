@@ -43,7 +43,7 @@ final class NFSServer {
     static let transfer: UInt32 = 65536
     let store: Store
     /// 마운트할 때 한 번만 쓰는 경로. 다른 사용자가 볼 수 있어도, 한 번 쓰고 나면 통하지 않는다.
-    /// Finder가 마지막 부분을 창 제목으로 쓰므로 휴대폰 이름을 붙인다. 한글이 들어가면 macOS가 마운트를 거절한다.
+    /// Finder가 마지막 부분을 창 제목으로 쓰므로 기기 이름을 붙인다. 한글이 들어가면 macOS가 마운트를 거절한다.
     private let exportPath: String
     private(set) var port: UInt16 = 0
     var source: String { "127.0.0.1:\(exportPath)" }
@@ -209,7 +209,7 @@ final class NFSServer {
 
     private func changes(_ input: inout Reader) throws -> Changes {
         var result = Changes()
-        for _ in 0..<3 where try input.u32() != 0 { _ = try input.u32() } // 권한과 소유자는 휴대폰에서 바꿀 수 없다.
+        for _ in 0..<3 where try input.u32() != 0 { _ = try input.u32() } // 권한과 소유자는 기기에서 바꿀 수 없다.
         if try input.u32() != 0 { result.size = try input.u64() }
         func time() throws -> Date? {
             switch try input.u32() {

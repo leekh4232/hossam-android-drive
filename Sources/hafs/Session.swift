@@ -1,6 +1,6 @@
 import Foundation
 
-/// 휴대폰 한 대와 볼륨 하나의 연결. 끝나는 길은 여럿이지만 뒷정리와 `onEnd`는 한 번만 한다.
+/// 기기 한 대와 볼륨 하나의 연결. 끝나는 길은 여럿이지만 뒷정리와 `onEnd`는 한 번만 한다.
 final class Session {
     enum End { case ejected, disconnected, frozen }
 
@@ -43,7 +43,7 @@ final class Session {
 
     func start(mount: Bool, hidden: Bool) throws {
         do {
-            guard (try? store.freeSpace()) != nil else { throw Failure("휴대폰의 남은 용량을 읽지 못해 연결하지 않았습니다.") }
+            guard (try? store.freeSpace()) != nil else { throw Failure("기기의 남은 용량을 읽지 못해 연결하지 않았습니다.") }
             server.start()
             guardPipe = try Mounter.startGuard(server.source)
             try "\(getpid())".write(to: Self.pidFile, atomically: true, encoding: .utf8)
@@ -75,7 +75,7 @@ final class Session {
         Thread.detachNewThread { [self] in watchPhone() }
     }
 
-    /// 휴대폰이 연결된 채 얼어붙었는지 본다. 케이블이 빠진 것은 adb 서버가 따로 알려 준다.
+    /// 기기가 연결된 채 얼어붙었는지 본다. 케이블이 빠진 것은 adb 서버가 따로 알려 준다.
     private func watchPhone() {
         var sent: UInt64 = 0
         while !ending.sync({ left }) {
@@ -83,7 +83,7 @@ final class Session {
             let now = store.sentBytes
             if now != sent { sent = now; lock.sync { lastAnswer = Date() } } // 보내는 중이면 살아 있다.
             if silence > Self.frozenLimit {
-                log("휴대폰이 \(Int(Self.frozenLimit))초 넘게 응답하지 않습니다. 볼륨을 꺼냅니다.")
+                log("기기가 \(Int(Self.frozenLimit))초 넘게 응답하지 않습니다. 볼륨을 꺼냅니다.")
                 return finish(.frozen, stop(force: true))
             }
             if silence < 5 {
@@ -101,7 +101,7 @@ final class Session {
     func disconnected() {
         guard lock.sync({ defer { unplugged = true }; return !unplugged }) else { return }
         store.goOffline()
-        log("휴대폰 연결이 끊겼습니다. 볼륨을 꺼냅니다.")
+        log("기기 연결이 끊겼습니다. 볼륨을 꺼냅니다.")
         Thread.detachNewThread { [self] in
             sleep(1)
             finish(.disconnected, stop(force: true))
@@ -120,11 +120,13 @@ final class Session {
                 return (false, "다른 프로그램이 쓰고 있어 꺼내지 못했습니다. 열린 파일과 Finder 창을 닫고 다시 하거나 강제로 꺼내세요(hafs stop --force).\n\(reason)")
             }
             while !store.drain() { usleep(200_000) }
+            let older = Unsent.files(adb.serial).count
             let unsent = Unsent.newFolder(adb.serial)
             let count = store.rescue(to: unsent)
             var lines = [Mounter.isMounted(server.source) ? "볼륨을 꺼내지 못했습니다. hafs stop --force를 다시 실행하세요." : "볼륨을 꺼냈습니다."]
-            lines.append(count == 0 ? "휴대폰에 보내지 못한 파일은 없습니다. 케이블을 뽑아도 됩니다."
-                                    : "휴대폰에 보내지 못한 파일 \(count)개를 맥에 남겼습니다: \(unsent.path)")
+            if count > 0 { lines.append("기기에 보내지 못한 파일 \(count)개를 맥에 남겼습니다: \(unsent.path)") }
+            if older > 0 { lines.append("전에 보내지 못한 파일 \(older)개도 맥에 남아 있습니다: \(Unsent.folder.path)") }
+            if count + older == 0 { lines.append("기기에 보내지 못한 파일은 없습니다. 케이블을 뽑아도 됩니다.") }
             let result = (true, lines.joined(separator: "\n"))
             ended = result
             return result
@@ -149,7 +151,7 @@ final class Session {
     }
 }
 
-/// 휴대폰에 보내지 못해 맥에 남긴 파일. 다른 휴대폰에 보내지 않도록 폴더 이름에 기기 번호를 적는다.
+/// 기기에 보내지 못해 맥에 남긴 파일. 다른 기기에 보내지 않도록 폴더 이름에 기기 번호를 적는다.
 enum Unsent {
     static let folder = Mounter.home.appendingPathComponent("hafs/unsent")
 

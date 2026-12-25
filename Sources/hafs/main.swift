@@ -1,14 +1,14 @@
 import Foundation
 
 let usage = """
-휴대폰의 파일을 Finder 폴더(~/hafs/Phone)로 보여 주는 시제품
+\(appName) \(appVersion): 안드로이드 기기의 파일을 Finder 폴더(~/hafs/Phone)로 보여 주는 앱
 앱이 켜져 있으면 아래 명령은 앱의 연결을 함께 쓴다.
 
   hafs start --test-folder <이름>   /sdcard 바로 아래 시험 폴더 하나만 연결 (없으면 새로 만듦)
   hafs start --all                  /sdcard의 사진, 다운로드 등 전체 연결
-  hafs status [--json]              휴대폰에 저장이 끝났는지 보기
+  hafs status [--json]              기기에 저장이 끝났는지 보기
   hafs cancel                       전송 취소. 보내지 못한 파일은 맥에 남김
-  hafs resend                       맥에 남긴 파일을 다시 보내기
+  hafs resend                       보내지 못해 맥에 남은 파일을 다시 보내기
   hafs stop                         남은 전송을 마치고 안전하게 꺼내기
   hafs stop --force                 멈췄을 때 강제로 꺼내기
 
@@ -16,19 +16,20 @@ let usage = """
     --hidden                        Finder에 보이지 않게 연결 (시험용)
     --no-mount                      연결하지 않고 서버만 켜기 (시험용)
 
+  hafs login on|off|status          로그인할 때 앱 열기 (앱 안에 든 hafs로만)
   hafs app                          앱 창 열기. 시험할 때 --serial, --test-folder, --adb, --hidden과
                                     --appearance light|dark, --tab 기기|전송|"AI 활동"|설정, --test-answer yes|no(에뮬레이터만)를 더할 수 있음
 
 연결하지 않고 바로 쓰는 명령 (경로는 /sdcard 기준, --json으로 기계가 읽는 출력)
 시스템 파일과 앱 내부 파일(맨 위의 Android 폴더, 점으로 시작하는 이름)은 보이지 않고 다룰 수 없음
 
-  hafs devices                      연결된 휴대폰 목록
+  hafs devices                      연결된 기기 목록
   hafs ls [폴더] [--limit N] [--offset N]
-  hafs push <맥 파일>... <폴더>      휴대폰에 넣기 (--overwrite: 같은 이름 덮어쓰기)
+  hafs push <맥 파일>... <폴더>      기기에 넣기 (--overwrite: 같은 이름 덮어쓰기)
   hafs pull <경로>... <맥 폴더>      맥으로 가져오기 (--overwrite)
   hafs mkdir <폴더>
   hafs mv <경로> <새 경로>           이름 바꾸기와 옮기기
-  hafs rm <경로>... --confirm        휴대폰의 보관함으로 옮기기 (폴더는 --recursive도 필요)
+  hafs rm <경로>... --confirm        기기의 보관함으로 옮기기 (폴더는 --recursive도 필요)
   hafs trash                        보관함 보기
   hafs restore <묶음>                지운 것을 원래 자리로 되돌리기
   hafs empty [묶음] --confirm        보관함을 되돌릴 수 없게 비우기
@@ -69,7 +70,8 @@ func findAdb(_ given: String?) -> String? {
     let beside = Bundle.main.executableURL?.resolvingSymlinksInPath().deletingLastPathComponent().path ?? "."
     let besideApp = Bundle.main.bundleURL.deletingLastPathComponent().path
     let places = given.map { [URL(fileURLWithPath: $0).path] }
-        ?? ["\(beside)/adb", "\(beside)/platform-tools/adb", "\(besideApp)/platform-tools/adb", "\(Mounter.home.path)/Library/Android/sdk/platform-tools/adb"]
+        ?? ["\(beside)/adb", "\(beside)/platform-tools/adb", "\(besideApp)/platform-tools/adb", "\(Mounter.home.path)/Library/Android/sdk/platform-tools/adb",
+            "/opt/homebrew/bin/adb", "/usr/local/bin/adb"]
     return places.first { access($0, X_OK) == 0 && !isDirectory($0) }
 }
 
@@ -80,19 +82,19 @@ func isDirectory(_ path: String) -> Bool {
 
 func findPhone(_ serial: String?) throws -> Adb {
     var phones = try Adb.devices(serial: serial)
-    for _ in 0..<5 where phones.isEmpty { // adb 서버를 막 켠 직후에는 휴대폰이 조금 늦게 잡힌다.
+    for _ in 0..<5 where phones.isEmpty { // adb 서버를 막 켠 직후에는 기기가 조금 늦게 잡힌다.
         sleep(1)
         phones = try Adb.devices(serial: serial)
     }
-    guard let phone = phones.first else { throw Failure("USB로 연결된 휴대폰이 없습니다. USB 디버깅이 켜져 있는지 확인하세요.") }
-    guard phones.count == 1 else { throw Failure("휴대폰이 여러 대입니다. --serial로 고르세요: \(phones.map(\.serial).joined(separator: ", "))") }
+    guard let phone = phones.first else { throw Failure("USB로 연결된 기기가 없습니다. USB 디버깅이 켜져 있는지, 가상 컴퓨터(Parallels 등)가 기기를 쓰고 있지 않은지 확인하세요.") }
+    guard phones.count == 1 else { throw Failure("기기가 여러 대입니다. --serial로 고르세요: \(phones.map(\.serial).joined(separator: ", "))") }
     guard phone.state == "device" else {
-        throw Failure(phone.state == "unauthorized" ? "휴대폰 화면에서 「USB 디버깅 허용」을 누른 뒤 다시 실행하세요." : "휴대폰이 준비되지 않았습니다(\(phone.state)).")
+        throw Failure(phone.state == "unauthorized" ? "기기 화면에서 「USB 디버깅 허용」을 누른 뒤 다시 실행하세요." : "기기가 준비되지 않았습니다(\(phone.state)).")
     }
     return try Adb.checked(phone.serial)
 }
 
-/// 시험 폴더는 hafs가 만든 것만 쓴다. 표시 파일이 없는 폴더는 주인의 폴더로 보고 거절한다.
+/// 시험 폴더는 hafs가 만든 것만 쓴다. 표시 파일이 없는 폴더는 사용자의 폴더로 보고 거절한다.
 func openTestFolder(_ name: String, _ adb: Adb) throws -> String {
     guard (1...64).contains(name.count), name.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }) else {
         throw Failure("시험 폴더 이름에는 글자, 숫자, -, _만 쓸 수 있습니다.")
@@ -103,12 +105,12 @@ func openTestFolder(_ name: String, _ adb: Adb) throws -> String {
     if try adb.stat(path) == nil {
         try adb.shell("mkdir -- \"$1\" && touch -- \"$2\"", [path, marker])
     }
-    guard try adb.stat(marker) != nil else { throw Failure("휴대폰에 이미 있는 폴더입니다. 다른 이름을 쓰세요: \(path)") }
+    guard try adb.stat(marker) != nil else { throw Failure("기기에 이미 있는 폴더입니다. 다른 이름을 쓰세요: \(path)") }
     return path
 }
 
 func connect(_ options: Options) throws -> (Adb, root: String) {
-    try Adb.ensureServer(adbPath: findAdb(options["--adb"]))
+    try Adb.ensureServer(options["--adb"])
     let adb = try findPhone(options["--serial"])
     return (adb, try options["--test-folder"].map { try openTestFolder($0, adb) } ?? Access.storage)
 }
@@ -133,7 +135,7 @@ func start(_ arguments: [String]) throws -> Never {
         throw Failure("--test-folder <이름>과 --all 가운데 하나를 고르세요.", code: 2)
     }
     guard getuid() != 0 else { throw Failure("sudo 없이 실행하세요.") }
-    let hub = Hub(Hub.Config(adbPath: findAdb(options["--adb"]), serial: options["--serial"], hidden: options.has("--hidden"), mount: !options.has("--no-mount")))
+    let hub = Hub(Hub.Config(adbPath: options["--adb"], serial: options["--serial"], hidden: options.has("--hidden"), mount: !options.has("--no-mount")))
     try Control.serve(hub.serve)
     let (adb, root) = try connect(options)
     chdir("/")
@@ -168,14 +170,14 @@ do {
     case "app": try startApp(Array(arguments.dropFirst()))
     case nil where Bundle.main.bundlePath.hasSuffix(".app") && getppid() == 1: try startApp([])
     case "status":
-        let reply = Control.ask(Message(command: "status"), timeout: 5)
-        if arguments.contains("--json") { print(String(decoding: (reply?.state ?? Snapshot()).json, as: UTF8.self)) }
-        else { print(reply?.text ?? reply?.error ?? "켜져 있지 않거나 응답이 없습니다.") }
+        let (state, text) = Control.status()
+        print(arguments.contains("--json") ? String(decoding: (state ?? Snapshot()).json, as: UTF8.self) : text)
     case let name? where ["resend", "cancel"].contains(name):
         guard let reply = Control.ask(Message(command: name), timeout: 5) else { throw Failure("켜져 있지 않거나 응답이 없습니다.") }
         if let error = reply.error { throw Failure(error) }
         print(reply.text ?? "")
     case "stop": try stop(force: arguments.dropFirst().first == "--force")
+    case "login": try LoginItem.command(Array(arguments.dropFirst()))
     case "__guard": Mounter.runGuard(arguments[1])
     case "mcp": try McpServer(Options(Array(arguments.dropFirst()), allowed: [])).run()
     case let name? where Command.names.contains(name): exit(Command.run(name, Array(arguments.dropFirst())))

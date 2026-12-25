@@ -15,11 +15,12 @@ final class AppModel: ObservableObject {
     @Published var showTrash = false
     @Published var loginError: String?
     private var timer: Timer?
-    var onApproval: () -> Void = {}
+    /// 사람이 봐야 할 일이 생기면 부른다. 창이 닫혀 있어도 앞으로 나와야 한다.
+    var onAttention: () -> Void = {}
 
     init(hub: Hub) {
         self.hub = hub
-        // 휴대폰이 늦어도 화면이 멈추지 않게, 모습은 뒤에서 모아 온다.
+        // 기기가 늦어도 화면이 멈추지 않게, 모습은 뒤에서 모아 온다.
         timer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in self?.refresh() }
         refresh()
     }
@@ -35,7 +36,7 @@ final class AppModel: ObservableObject {
         guard next != now else { return }
         let asked = next.approvals.count > now.approvals.count
         now = next
-        if asked { tab = .ai; onApproval() }
+        if asked { tab = .ai; onAttention() }
     }
 
     /// 오래 걸릴 수 있는 일은 화면 밖에서 하고 바로 다시 그린다.
@@ -44,17 +45,23 @@ final class AppModel: ObservableObject {
     }
 
     func eject() {
-        if now.isBusy { question = .eject } else { act { $0.eject(force: false) } }
+        if now.isBusy { question = .eject } else { ejectNow() }
+    }
+
+    func ejectNow() {
+        act { hub in
+            if !hub.eject(force: false) { DispatchQueue.main.async { self.onAttention() } } // 못 꺼낸 까닭은 창에만 보인다.
+        }
     }
 
     func openFinder() { DispatchQueue.global().async { Mounter.openInFinder() } }
     func showUnsent() { NSWorkspace.shared.open(Unsent.folder) }
 
     var opensAtLogin: Bool {
-        get { SMAppService.mainApp.status == .enabled }
+        get { LoginItem.isOn }
         set {
             do {
-                try newValue ? SMAppService.mainApp.register() : SMAppService.mainApp.unregister()
+                try LoginItem.set(newValue)
                 loginError = nil
             } catch { loginError = "바꾸지 못했습니다: \(error.localizedDescription)" }
             objectWillChange.send()
@@ -69,10 +76,34 @@ final class AppModel: ObservableObject {
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+/// 로그인할 때 열기. 설정 화면과 `hafs login`이 함께 쓴다.
+enum LoginItem {
+    static var isOn: Bool { SMAppService.mainApp.status == .enabled }
+
+    static func set(_ on: Bool) throws {
+        if on == isOn { return }
+        try on ? SMAppService.mainApp.register() : SMAppService.mainApp.unregister()
+    }
+
+    static func command(_ arguments: [String]) throws {
+        guard arguments.count == 1, ["on", "off", "status"].contains(arguments[0]) else { throw Failure("hafs login on, off, status 가운데 하나를 쓰세요.", code: 2) }
+        guard Bundle.main.bundlePath.hasSuffix(".app") else { throw Failure("앱 안에 든 hafs로 실행하세요: \"/Applications/\(appName).app/Contents/MacOS/hafs\" login \(arguments[0])") }
+        if arguments[0] != "status" { try set(arguments[0] == "on") }
+        switch SMAppService.mainApp.status {
+        case .enabled: print("로그인할 때 열기: 켬")
+        case .requiresApproval: throw Failure("시스템 설정의 「일반 > 로그인 항목 및 확장 프로그램」에서 \(appName)을 허용해야 켜집니다.")
+        default: print("로그인할 때 열기: 끔")
+        }
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
     private let hub: Hub
     private let model: AppModel
     private let window: NSWindow
+    private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    // 창이 없어도 기기 감지와 AI 확인이 늦어지거나 macOS가 앱을 저절로 끝내지 않게 켜져 있는 내내 쥔다.
+    private let running = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "기기 감지")
     private var awake: NSObjectProtocol?
 
     init(hub: Hub, tab: AppModel.Tab) {
@@ -83,18 +114,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         super.init()
         window.title = appName
         window.isReleasedWhenClosed = false
+        window.delegate = self
         window.contentView = NSHostingView(rootView: MainView(model: model))
         window.contentMinSize = NSSize(width: 380, height: 460)
         window.contentMaxSize = NSSize(width: 380, height: 1000)
         window.center()
         window.setFrameAutosaveName(hub.config.serial == nil ? "main" : "") // 시험은 창 자리를 남기지 않는다.
-        model.onApproval = { [self] in
+        statusItem.button?.image = NSImage(systemSymbolName: "cable.connector", accessibilityDescription: appName)
+        statusItem.menu = NSMenu()
+        statusItem.menu?.autoenablesItems = false
+        statusItem.menu?.delegate = self
+        model.onAttention = { [self] in
             showWindow()
             NSApp.requestUserAttention(.criticalRequest)
         }
         hub.onConnect = { [self] in
             // 화면이 가려진 앱을 macOS가 느리게 돌리면 볼륨의 응답도 늦어진다.
-            awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical], reason: "휴대폰 볼륨 응답")
+            awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical], reason: "기기 볼륨 응답")
             if hub.settings.openFinder && !hub.config.hidden && hub.config.mount { model.openFinder() }
         }
         hub.onEnd = { [self] _ in
@@ -105,15 +141,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = makeMenu()
-        showWindow()
+        if !openedAtLogin { showWindow() }
         hub.watchDevices()
     }
 
-    private func showWindow() {
+    /// macOS는 로그인 항목으로 연 앱에 이 표시를 준다(AERegistry.h). 표시가 없으면 사용자가 연 것으로 보고 창을 보인다.
+    private var openedAtLogin: Bool {
+        guard let event = NSAppleEventManager.shared().currentAppleEvent, event.eventID == kAEOpenApplication else { return false }
+        return event.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == OSType(keyAELaunchedAsLogInItem)
+    }
+
+    // MARK: 창과 Dock
+
+    @objc private func showWindow() {
+        NSApp.setActivationPolicy(.regular)
+        window.deminiaturize(nil)
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(nil) // 첫 단추에 초점 테두리가 그려진 채로 열리지 않게 한다.
         NSApp.activate(ignoringOtherApps: true)
     }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if hub.settings.sawCloseNotice { return true }
+        let alert = NSAlert()
+        alert.messageText = "창을 닫아도 계속 켜져 있습니다"
+        alert.informativeText = "연결과 전송은 그대로 이어집니다. 창을 다시 열거나 앱을 끝내려면 화면 위 메뉴 막대의 케이블 모양 아이콘을 누르세요."
+        alert.addButton(withTitle: "알겠습니다")
+        alert.beginSheetModal(for: window) { [self] _ in
+            hub.update { $0.sawCloseNotice = true }
+            window.close()
+        }
+        return false
+    }
+
+    /// 창이 없는 동안에는 Dock에서 빠지고 메뉴 막대에만 남는다.
+    func windowWillClose(_ notification: Notification) { NSApp.setActivationPolicy(.accessory) }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         showWindow()
@@ -124,8 +186,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard model.now.isOpen else { return .terminateNow }
         if model.now.isBusy {
+            NSApp.activate(ignoringOtherApps: true) // 메뉴 막대에서 끝내면 다른 앱 뒤에 가려질 수 있다.
             let alert = NSAlert()
-            alert.messageText = "아직 휴대폰에 저장하는 중입니다"
+            alert.messageText = "아직 \(model.now.name)에 저장하는 중입니다"
             alert.informativeText = "남은 \(model.now.progress.waiting)개를 마친 뒤 꺼내고 끝냅니다. 그때까지 케이블을 뽑지 마세요."
             alert.addButton(withTitle: "마치고 끝내기")
             alert.addButton(withTitle: "취소")
@@ -133,12 +196,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         DispatchQueue.global().async { [self] in
             let done = hub.eject(force: false)
-            DispatchQueue.main.async { NSApp.reply(toApplicationShouldTerminate: done) }
+            DispatchQueue.main.async {
+                NSApp.reply(toApplicationShouldTerminate: done)
+                if !done { self.showWindow() }
+            }
         }
         return .terminateLater
     }
 
     func applicationWillTerminate(_ notification: Notification) { unlink(Control.path.path) }
+
+    // MARK: 메뉴
+
+    /// 메뉴 막대의 메뉴는 열 때마다 지금 모습으로 다시 만든다.
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        let now = model.now
+        func item(_ title: String, _ action: Selector?, enabled: Bool = true) -> NSMenuItem {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            (item.target, item.isEnabled) = (self, enabled && action != nil)
+            return item
+        }
+        var items = now.isOpen ? [item(now.name, nil)] : []
+        items.append(item(now.caption, nil))
+        if now.unsent > 0 { items.append(item("보내지 못한 파일 \(now.unsent)개", nil)) }
+        items += [
+            .separator(),
+            item("Finder에서 열기", #selector(openFinder), enabled: now.isOpen),
+            item("꺼내기", #selector(eject), enabled: now.isOpen && now.phase != .ejecting),
+            .separator(),
+            item("창 열기", #selector(showWindow)),
+            item("종료", #selector(quit)),
+        ]
+        menu.items = items
+    }
+
+    @objc private func openFinder() { model.openFinder() }
+    @objc private func quit() { NSApp.terminate(nil) }
+    @objc private func eject() {
+        if model.now.isBusy { showWindow() } // 전송 중이면 창에서 묻는다.
+        model.eject()
+    }
 
     private func makeMenu() -> NSMenu {
         func menu(_ title: String, _ items: [NSMenuItem]) -> NSMenuItem {
@@ -166,13 +263,12 @@ private var delegate: AppDelegate?
 
 func startApp(_ arguments: [String]) throws {
     let options = try Options(arguments, allowed: ["--hidden", "--appearance", "--tab", "--test-answer"])
-    var config = Hub.Config(adbPath: findAdb(options["--adb"]), serial: options["--serial"], testFolder: options["--test-folder"], hidden: options.has("--hidden"), hasWindow: true)
+    var config = Hub.Config(adbPath: options["--adb"], serial: options["--serial"], testFolder: options["--test-folder"], hidden: options.has("--hidden"), hasWindow: true)
     if let answer = options["--test-answer"] {
         guard config.serial?.hasPrefix("emulator-") == true else { throw Failure("--test-answer는 --serial로 에뮬레이터를 정했을 때만 쓸 수 있습니다.", code: 2) }
         config.testAnswer = answer == "yes"
     }
     let app = NSApplication.shared
-    app.setActivationPolicy(.regular)
     if let look = options["--appearance"] { app.appearance = NSAppearance(named: look == "dark" ? .darkAqua : .aqua) }
     let hub = Hub(config)
     do { try Control.serve(hub.serve) } catch {

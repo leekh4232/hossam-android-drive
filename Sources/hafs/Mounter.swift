@@ -31,7 +31,7 @@ enum Mounter {
         guard !isMounted() else { throw Failure("이미 \(point)에 연결된 볼륨이 있습니다. 먼저 hafs stop --force를 실행하세요.") }
         try FileManager.default.createDirectory(atPath: point, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         guard try FileManager.default.contentsOfDirectory(atPath: point).isEmpty else { throw Failure("\(point) 폴더가 비어 있지 않아 연결하지 않았습니다.") }
-        // 볼륨이 빠진 뒤 다른 프로그램이 이 빈 폴더에 쓰고 휴대폰에 넣은 줄 아는 일을 막는다.
+        // 볼륨이 빠진 뒤 다른 프로그램이 이 빈 폴더에 쓰고 기기에 넣은 줄 아는 일을 막는다.
         chmod(point, 0o500)
     }
 

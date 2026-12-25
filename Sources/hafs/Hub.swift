@@ -1,7 +1,8 @@
 import Foundation
 
-/// 화면에 보이는 이름은 여기서만 읽는다. 바꾸려면 build.sh의 NAME을 고친다.
-let appName = Bundle.main.infoDictionary?["CFBundleName"] as? String ?? "hafs"
+/// 이름과 판 번호는 여기서만 고친다. build.sh도 이 두 줄을 읽는다.
+let appName = "Hossam Android Drive"
+let appVersion = "0.1.0"
 
 struct Settings: Codable, Equatable {
     var autoConnect = true
@@ -9,10 +10,26 @@ struct Settings: Codable, Equatable {
     var allowAI = true
     var sawTrashNotice = false
     var sawGuide = false // 한 번이라도 연결했으면 처음 연결 안내를 접어 둔다.
+    var sawCloseNotice = false
 
     private static let url = Session.support.appendingPathComponent("settings.json")
     static func load() -> Settings { (try? JSONDecoder.standard.decode(Settings.self, from: Data(contentsOf: url))) ?? Settings() }
     func save() { try? json.write(to: Self.url, options: .atomic) }
+}
+
+extension Settings {
+    /// 이전 판이 저장한 파일에 없는 설정만 기본값으로 채운다. 하나가 없다고 전부 되돌리면 꺼 둔 AI 제어가 다시 켜진다.
+    init(from decoder: Decoder) throws {
+        self.init()
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        func read(_ key: CodingKeys, _ value: inout Bool) throws { value = try values.decodeIfPresent(Bool.self, forKey: key) ?? value }
+        try read(.autoConnect, &autoConnect)
+        try read(.openFinder, &openFinder)
+        try read(.allowAI, &allowAI)
+        try read(.sawTrashNotice, &sawTrashNotice)
+        try read(.sawGuide, &sawGuide)
+        try read(.sawCloseNotice, &sawCloseNotice)
+    }
 }
 
 struct Activity: Codable, Equatable, Identifiable {
@@ -36,7 +53,9 @@ struct Snapshot: Codable, Equatable {
     var problem: String?
     var total: UInt64?, available: UInt64?
     var progress = Progress()
-    var unsent = 0        // 지난 연결에서 보내지 못해 맥에 남긴 파일
+    var unsent = 0        // 보내지 못해 맥에 남긴 파일. 이어서 보내는 동안에는 하나씩 줄어든다.
+    var resending = false // 맥에 남긴 파일을 이어서 보내는 중. 남은 파일은 progress에도 들어 있다.
+    var refused: String?  // 숨은 이름이라 넣지 않은 항목
     var trash: [Trash.Batch] = []
     var approvals: [Approval] = []
     var activity: [Activity] = []
@@ -44,9 +63,45 @@ struct Snapshot: Codable, Equatable {
 
     var isOpen: Bool { phase == .connected || phase == .stalled || phase == .ejecting }
     var isBusy: Bool { progress.waiting > progress.failed }
+    var name: String { device ?? "기기" }
+
+    /// 창과 메뉴 막대에 보일 한 줄
+    var caption: String {
+        let percent = "\(Int(progress.fraction * 100))%"
+        return switch phase {
+        case .waiting: unsent > 0 && problem != nil ? "전송 중에 연결이 끊겼습니다" : "연결되지 않음"
+        case .unauthorized: "기기에서 이 컴퓨터를 허용해 주세요"
+        case .connecting: "연결하는 중"
+        case .stalled: "기기가 응답하지 않습니다"
+        case .ejecting: isBusy ? "마저 저장한 뒤 꺼냅니다 \(percent)" : "꺼내는 중"
+        case .ejected: "꺼냈습니다. 케이블을 뽑으셔도 됩니다."
+        case .connected: isBusy ? "\(progress.waiting)개를 전송하는 중 \(percent)" : "USB로 연결됨"
+        }
+    }
+
+    /// `hafs status`와 MCP의 답. 창, `--json`과 어긋나지 않게 이 값들로만 만든다.
+    var text: String {
+        var lines: [String] = []
+        if !isOpen { lines.append(phase == .unauthorized || phase == .connecting ? caption : "연결된 기기가 없습니다.") } else {
+            if phase == .stalled { lines.append("\(caption).") }
+            lines.append(progress.waiting > 0 ? "\(name)에 아직 저장되지 않은 파일 \(progress.waiting)개. 케이블을 뽑지 마세요."
+                : unsent > 0 ? "지금 보내는 파일은 없지만 모두 저장된 것은 아닙니다."
+                : "모두 \(name)에 저장됨. 케이블을 뽑기 전에 hafs stop으로 꺼내세요.")
+        }
+        if resending { lines.append("맥에 남아 있던 파일을 이어서 보내는 중: 남은 파일 \(unsent)개") } else if unsent > 0 {
+            lines.append("보내지 못해 맥에 남은 파일 \(unsent)개: \(Unsent.folder.path)")
+            lines.append((isOpen ? "" : "기기를 다시 연결한 뒤 ") + "hafs resend나 앱의 「이어서 보내기」로 다시 보낼 수 있습니다.")
+        }
+        if progress.finished > 0 { lines.append("이번 전송에서 저장한 파일: \(progress.finished)개") }
+        if let problem { lines.append("확인 필요: \(problem)") }
+        let left = progress.items.filter { $0.state != .done }
+        lines += left.map { "  \($0.name)  " + ($0.state == .run ? "\(sizeText($0.done)) / \(sizeText($0.size))" : $0.state == .fail ? "실패: \($0.note ?? "")" : "기다리는 중") }
+        if progress.waiting > left.count { lines.append("  그 밖에 \(progress.waiting - left.count)개") }
+        return lines.joined(separator: "\n")
+    }
 }
 
-/// 휴대폰 찾기, 연결과 꺼내기, 다른 프로세스와 나누는 일을 맡는다. 앱과 `hafs start`가 함께 쓴다.
+/// 기기 찾기, 연결과 꺼내기, 다른 프로세스와 나누는 일을 맡는다. 앱과 `hafs start`가 함께 쓴다.
 final class Hub {
     struct Config {
         var adbPath: String?
@@ -67,7 +122,11 @@ final class Hub {
     private var held: String? // 꺼냈거나 연결하지 못한 기기. 다시 꽂거나 단추를 누를 때까지 저절로 연결하지 않는다.
     private var deviceName: String?
     private var problem: String?
+    private var noServer = false // problem이 adb 서버에 닿지 못한 까닭인지
     private var unsent = 0
+    private var resending: [Transfer] = []
+    private var stopResending = false
+    private var refused: String?
     private var trash: [Trash.Batch] = []
     private var approvals: [(approval: Approval, answer: (Bool) -> Void)] = []
     private var activity: [Activity]
@@ -97,22 +156,31 @@ final class Hub {
     }
 
     func clearProblem() { lock.sync { problem = nil } }
+    func clearRefused() { lock.sync { refused = nil } }
 
-    // MARK: 휴대폰 찾기
+    private func refuse(_ name: String) {
+        guard lock.sync({ defer { refused = name }; return refused != name }) else { return } // 여러 번 거절해도 한 번만 적는다.
+        note("나", "숨은 항목이라 넣지 않음: \(name)")
+    }
+
+    // MARK: 기기 찾기
 
     func watchDevices() {
         Thread.detachNewThread { [self] in
             while true {
                 do {
-                    try Adb.ensureServer(adbPath: config.adbPath)
+                    try Adb.ensureServer(config.adbPath)
                     try Adb.track { found in
-                        lock.sync { devices = found.filter { Adb.isWanted($0.serial, config.serial) } }
+                        lock.sync {
+                            if noServer { (noServer, problem) = (false, nil) }
+                            devices = found.filter { Adb.isWanted($0.serial, config.serial) }
+                        }
                         review()
                     }
                 } catch {
                     lock.sync {
                         devices = []
-                        if session == nil { problem = "\(error)" }
+                        if session == nil { (noServer, problem) = (true, "\(error)") }
                     }
                     review()
                 }
@@ -121,7 +189,7 @@ final class Hub {
         }
     }
 
-    /// 기기나 설정이 바뀔 때마다, 끊긴 연결을 정리하고 새로 연결할 휴대폰을 고른다.
+    /// 기기나 설정이 바뀔 때마다, 끊긴 연결을 정리하고 새로 연결할 기기를 고른다.
     private func review() {
         let (gone, next) = lock.sync { () -> (Session?, String?) in
             if let held, !devices.contains(where: { $0.serial == held }) { self.held = nil; ejected = false }
@@ -166,17 +234,18 @@ final class Hub {
         let session = try Session(adb: adb, root: root, title: names.first { $0.allSatisfy(\.isASCII) } ?? "Phone")
         // 화면은 hub 다음에 store를 잠근다. store를 쥔 채 불린 여기서 바로 hub를 잠그면 서로 기다리게 된다.
         session.store.onSaved = { [self] count in DispatchQueue.global().async { self.note("나", "\(count)개 넣기 완료") } }
+        session.store.onRefused = { [self] in refuse($0) }
         session.onTrash = { [self] in note("나", "\($0)개 삭제, 보관함에 넣음"); refreshTrash() }
         session.onEnd = { [self] in ended(session, $0, $1) }
         try session.start(mount: config.mount, hidden: config.hidden)
         lock.sync {
-            (self.session, deviceName, connecting, trash) = (session, name, false, [])
+            (self.session, deviceName, connecting, trash, refused) = (session, name, false, [], nil)
             unsent = Unsent.files(adb.serial).count
             settings.sawGuide = true
             settings.save()
         }
-        note("기기", "\(name ?? "휴대폰") 연결")
-        log("연결했습니다. 휴대폰의 \(root) → \(Mounter.point)")
+        note("기기", "\(name ?? "기기") 연결")
+        log("연결했습니다. 기기의 \(root) → \(Mounter.point)")
         refreshTrash()
         onConnect()
     }
@@ -191,7 +260,7 @@ final class Hub {
             problem = switch end {
             case .ejected: nil
             case .disconnected: unsent > 0 ? "전송 중에 연결이 끊겼습니다." : nil
-            case .frozen: "휴대폰이 응답하지 않아 볼륨을 꺼냈습니다. 케이블을 다시 꽂아 주세요."
+            case .frozen: "기기가 응답하지 않아 볼륨을 꺼냈습니다. 케이블을 다시 꽂아 주세요."
             }
             if Mounter.isMounted() { problem = message }
         }
@@ -205,10 +274,11 @@ final class Hub {
     func eject(force: Bool, answer: (String) -> Void = { _ in }) -> Bool {
         guard let session = current else {
             if force { Mounter.forceUnmount() }
-            answer("연결된 휴대폰이 없습니다.")
+            answer("연결된 기기가 없습니다.")
             return true
         }
         lock.sync { ejecting = true; problem = nil }
+        while !force && lock.sync({ !resending.isEmpty }) { usleep(200_000) } // 이어서 보내던 것도 마치고 꺼낸다.
         let result = session.stop(force: force)
         answer(result.message)
         if !result.done { lock.sync { ejecting = false; problem = result.message } }
@@ -223,7 +293,10 @@ final class Hub {
     func retryFailed() { current?.store.retryFailed() }
 
     func cancelTransfers() {
-        lock.sync { shared.values.filter { $0.transfer != nil }.forEach { $0.socket.abort() } }
+        lock.sync {
+            shared.values.filter { $0.transfer != nil }.forEach { $0.socket.abort() }
+            stopResending = true
+        }
         guard let session = current else { return }
         let folder = Unsent.newFolder(session.adb.serial)
         let count = session.store.cancel(movingTo: folder)
@@ -231,32 +304,47 @@ final class Hub {
         lock.sync { unsent = Unsent.files(session.adb.serial).count }
     }
 
-    /// 지난 연결에서 보내지 못한 파일을 원래 자리로 다시 보낸다.
+    /// 보내지 못해 맥에 남긴 파일을 원래 자리로 다시 보낸다.
     func resendUnsent() {
         guard let session = current else { return }
+        let files = Unsent.files(session.adb.serial)
+        let started = lock.sync { () -> Bool in
+            guard resending.isEmpty else { return false }
+            resending = files.map { Transfer(id: $0.file.path, name: $0.file.lastPathComponent, state: .wait, done: 0, size: fileSize($0.file)) }
+            (stopResending, unsent) = (false, files.count)
+            return !files.isEmpty
+        }
+        guard started else { return }
         work.async { [self] in
-            let id = "resend"
             let remote = Remote(adb: Adb(serial: session.adb.serial), root: session.root)
+            func mayContinue() -> Bool { self.session === session && !stopResending }
             var sent = 0, failure: Error?
-            for (file, relative) in Unsent.files(session.adb.serial) where current === session {
+            for (index, (file, relative)) in files.enumerated() where lock.sync(mayContinue) {
                 do {
+                    lock.sync { resending[index].state = .run }
                     try remote.resend(file, to: relative) { transfer in
-                        self.lock.sync { self.resending = Transfer(id: id, name: transfer.name, state: .run, done: transfer.done, size: transfer.size) }
+                        try self.lock.sync {
+                            guard mayContinue() else { throw Failure("이어서 보내기를 멈췄습니다.") }
+                            self.resending[index].done = transfer.done
+                        }
                     }
                     try FileManager.default.trashItem(at: file, resultingItemURL: nil)
                     sent += 1
-                } catch { failure = error }
+                    lock.sync { (resending[index].state, resending[index].done) = (.done, resending[index].size); unsent -= 1 }
+                } catch {
+                    failure = error
+                    lock.sync { (resending[index].state, resending[index].note) = (.fail, "\(error)") }
+                }
             }
             lock.sync {
-                resending = nil
+                resending = []
                 unsent = Unsent.files(session.adb.serial).count
-                if let failure { problem = "\(unsent)개를 보내지 못했습니다. \(failure)" }
+                if let failure, mayContinue() { problem = "\(unsent)개를 보내지 못했습니다. \(failure)" }
             }
             if sent > 0 { note("나", "\(sent)개 이어서 보내기 완료") }
             session.store.reload()
         }
     }
-    private var resending: Transfer?
 
     private func refreshTrash() {
         guard let session = current else { return }
@@ -317,13 +405,14 @@ final class Hub {
         }
         switch message.command {
         case "status":
-            let text = current?.store.status() ?? "연결된 휴대폰이 없습니다."
-            reply { $0.text = text; $0.state = snapshot() }
+            let now = snapshot()
+            reply { $0.text = now.text; $0.state = now }
         case "stop": eject(force: message.force == true) { text in reply { $0.text = text } }
         case "resend":
-            guard current != nil else { return reply { $0.error = "휴대폰이 연결되어 있지 않습니다." } }
+            guard current != nil else { return reply { $0.error = "기기가 연결되어 있지 않습니다." } }
             resendUnsent()
-            reply { $0.text = "보내지 못한 파일을 다시 보냅니다." }
+            let now = snapshot()
+            reply { $0.text = now.resending ? "맥에 남은 파일 \(now.unsent)개를 이어서 보냅니다. 진행은 hafs status로 볼 수 있습니다." : "다시 보낼 파일이 없습니다." }
         case "cancel":
             cancelTransfers()
             reply { $0.text = "전송을 취소했습니다. 보내지 못한 파일은 맥에 남겼습니다: \(Unsent.folder.path)" }
@@ -336,7 +425,7 @@ final class Hub {
     private func share(_ begin: Message, _ socket: Socket, _ reply: ((inout Message) -> Void) -> Void) {
         let who = begin.who ?? "명령"
         guard who != "AI" || lock.sync({ settings.allowAI }) else { return reply { $0.error = "\(appName) 앱의 설정에서 AI 제어를 꺼 두었습니다." } }
-        guard let session = current else { return reply { $0.error = "휴대폰이 연결되어 있지 않습니다. \(appName) 앱의 창에서 연결 상태를 확인하세요." } }
+        guard let session = current else { return reply { $0.error = "기기가 연결되어 있지 않습니다. \(appName) 앱의 창에서 연결 상태를 확인하세요." } }
         guard begin.serial == nil || begin.serial == session.adb.serial, begin.testFolder == nil || "/sdcard/" + begin.testFolder! == session.root else {
             return reply { $0.error = "앱은 \(session.adb.serial)의 \(session.root)에 연결되어 있습니다. 다른 기기나 폴더를 쓰려면 앱에서 먼저 꺼내세요." }
         }
@@ -353,7 +442,7 @@ final class Hub {
                 let yes = config.hasWindow && ask(Approval(id: UUID(), title: message.title ?? "", detail: message.text ?? "", action: message.action ?? "허락", items: message.items ?? []), from: socket)
                 reply { if !yes { $0.error = config.hasWindow ? "사용자가 허락하지 않았습니다." : "사람의 확인이 필요합니다. \(appName) 앱을 켜고 다시 하세요." } }
             case "end":
-                result = message.error.map { "실패: \($0)" } ?? "완료"
+                result = message.error.map { "실패: \($0)" } ?? "완료" + (message.skipped.map { ", 숨은 항목이나 바로 가기 \($0)개는 뺌" } ?? "")
                 if message.changed == true { session.store.reload(); refreshTrash() }
             default: break
             }
@@ -365,17 +454,19 @@ final class Hub {
 
     func snapshot() -> Snapshot {
         lock.sync {
-            var now = Snapshot(problem: problem, unsent: unsent, trash: trash, approvals: approvals.map(\.approval), activity: activity, settings: settings)
+            var now = Snapshot(problem: problem, unsent: unsent, resending: !resending.isEmpty, refused: refused, trash: trash, approvals: approvals.map(\.approval), activity: activity, settings: settings)
             if let session {
                 now.phase = ejecting ? .ejecting : session.isStalled ? .stalled : .connected
                 (now.serial, now.device, now.root) = (session.adb.serial, deviceName, session.root)
                 (now.total, now.available) = (session.store.knownSpace?.total, session.store.knownSpace?.available)
                 now.progress = session.store.progress
-                let others = shared.values.compactMap(\.transfer) + [resending].compactMap { $0 }
+                let others = shared.values.compactMap(\.transfer) + resending
                 if !others.isEmpty {
-                    now.progress.items = others + now.progress.items
+                    now.progress.items = others.filter { $0.state != .done }.prefix(50) + now.progress.items
                     if now.progress.waiting == 0 { now.progress.fraction = Double(others.reduce(0) { $0 + $1.done }) / Double(max(1, others.reduce(0) { $0 + $1.size })) }
-                    now.progress.waiting += others.count
+                    let finished = others.count { $0.state == .done }
+                    now.progress.waiting += others.count - finished
+                    now.progress.finished += finished
                 }
             } else {
                 now.device = deviceName
@@ -386,7 +477,7 @@ final class Hub {
     }
 }
 
-/// 명령줄과 MCP가 휴대폰을 쓰는 길. 앱이 켜져 있으면 앱의 연결을 함께 쓰고, 아니면 직접 연결한다.
+/// 명령줄과 MCP가 기기를 쓰는 길. 앱이 켜져 있으면 앱의 연결을 함께 쓰고, 아니면 직접 연결한다.
 func withRemote<T: Encodable>(_ who: String, _ title: String, _ options: Options, changes: Bool = false, _ body: (Remote) throws -> T) throws -> T {
     let isAI = who == "AI"
     guard let app = Control.connect() else {
@@ -420,7 +511,8 @@ func withRemote<T: Encodable>(_ who: String, _ title: String, _ options: Options
     }
     do {
         let result = try body(remote)
-        try? app.send(Message(command: "end", changed: changes))
+        let skipped = (result as? Remote.Copied)?.skipped_count ?? 0
+        try? app.send(Message(command: "end", changed: changes, skipped: skipped > 0 ? skipped : nil))
         return result
     } catch {
         try? app.send(Message(command: "end", changed: changes, error: "\(error)"))

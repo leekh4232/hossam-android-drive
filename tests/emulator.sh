@@ -1,5 +1,5 @@
 #!/bin/sh
-# 시험용 에뮬레이터 hafs-test를 화면 없이 켜고 저장소가 준비될 때까지 기다린다. 다른 AVD와 연결된 휴대폰은 건드리지 않는다.
+# 시험용 에뮬레이터 hafs-test를 화면 없이 켜고 저장소가 준비될 때까지 기다린다. 다른 AVD와 연결된 기기는 건드리지 않는다.
 sdk="$HOME/Library/Android/sdk"; port=5584; serial=emulator-$port
 # 다른 에뮬레이터가 이미 쓰는 포트면 그쪽에 명령을 보내게 되므로 켜지 않는다.
 lsof -nP -iTCP:$port -sTCP:LISTEN >/dev/null && { echo "포트 $port를 이미 쓰는 프로그램이 있음"; exit 1; }
