@@ -103,7 +103,8 @@ func openTestFolder(_ name: String, _ adb: Adb) throws -> String {
     try Access.check(path)
     let marker = path + "/\(Store.ownPrefix)test"
     if try adb.stat(path) == nil {
-        try adb.shell("mkdir -- \"$1\" && touch -- \"$2\"", [path, marker])
+        // 표시 파일을 만들지 못했으면 빈 폴더를 남기지 않는다. 남기면 다음부터 사용자의 폴더로 보고 거절한다.
+        try adb.shell("mkdir -- \"$1\" && { touch -- \"$2\" || { rmdir -- \"$1\"; false; }; }", [path, marker])
     }
     guard try adb.stat(marker) != nil else { throw Failure("기기에 이미 있는 폴더입니다. 다른 이름을 쓰세요: \(path)") }
     return path
@@ -166,26 +167,33 @@ func stop(force: Bool) throws {
 
 do {
     let arguments = Array(CommandLine.arguments.dropFirst())
+    /// 앱에 묻는 명령의 옵션을 확인한다. 틀린 옵션을 무시하면 --force를 잘못 적은 stop이 끝없이 기다린다.
+    func only(_ allowed: Set<String> = []) throws -> Options {
+        let options = try Options(Array(arguments.dropFirst()), allowed: allowed)
+        guard options.rest.isEmpty else { throw Failure("쓰지 않는 인자: \(options.rest.joined(separator: " "))", code: 2) }
+        return options
+    }
     switch arguments.first {
     case "start": try start(Array(arguments.dropFirst()))
     case "app": try startApp(Array(arguments.dropFirst()))
     case nil where Bundle.main.bundlePath.hasSuffix(".app") && getppid() == 1: try startApp([])
     case "status":
-        let (state, text) = Control.status()
-        print(arguments.contains("--json") ? String(decoding: (state ?? Snapshot()).json, as: UTF8.self) : text)
+        let json = try only(["--json"]).has("--json"), (state, text) = Control.status()
+        print(json ? String(decoding: (state ?? Snapshot()).json, as: UTF8.self) : text)
     case let name? where ["resend", "cancel"].contains(name):
+        _ = try only()
         guard let reply = Control.ask(Message(command: name), timeout: 5) else { throw Failure("켜져 있지 않거나 응답이 없습니다.") }
         if let error = reply.error { throw Failure(error) }
         print(reply.text ?? "")
-    case "stop": try stop(force: arguments.dropFirst().first == "--force")
+    case "stop": try stop(force: only(["--force"]).has("--force"))
     case "login": try LoginItem.command(Array(arguments.dropFirst()))
     case "__guard": Mounter.runGuard(arguments[1])
-    case "mcp": try McpServer(Options(Array(arguments.dropFirst()), allowed: [])).run()
+    case "mcp": try McpServer(only()).run()
     case let name? where Command.names.contains(name): exit(Command.run(name, Array(arguments.dropFirst())))
     case nil, "help", "--help": print(usage)
     case let name?: throw Failure("모르는 명령: \(name)\n\n\(usage)", code: 2)
     }
 } catch {
-    FileHandle.standardError.write(Data("\(error)\n".utf8))
+    FileHandle.standardError.write(Data("\(plain(error))\n".utf8))
     exit((error as? Failure)?.code ?? 1)
 }

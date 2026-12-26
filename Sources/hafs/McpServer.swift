@@ -65,6 +65,7 @@ final class McpServer {
     // MARK: 주고받기
 
     func run() {
+        Leftovers.cleanOnSignal()
         while let line = readLine() {
             guard !line.allSatisfy(\.isWhitespace) else { continue }
             guard let message = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else {
@@ -104,6 +105,8 @@ final class McpServer {
 
     private func call(_ id: Any, _ tool: Tool, _ arguments: Arguments) {
         do {
+            // 앱이 저장하는 바로 그 파일을 본다. 끄면 기기 목록과 상태도 알려 주지 않는다.
+            guard Settings.load().allowAI else { throw Failure(Settings.aiIsOff) }
             if let unknown = arguments.values.keys.sorted().first(where: { tool.properties[$0] == nil }) {
                 throw Failure("모르는 인자: \(unknown). 쓸 수 있는 인자: \(tool.properties.keys.sorted().joined(separator: ", "))")
             }
@@ -111,7 +114,7 @@ final class McpServer {
             reply(id, ["content": [["type": "text", "text": String(decoding: data, as: UTF8.self)]],
                        "structuredContent": try JSONSerialization.jsonObject(with: data), "isError": false])
         } catch {
-            reply(id, ["content": [["type": "text", "text": "\(error)"]], "isError": true])
+            reply(id, ["content": [["type": "text", "text": plain(error)]], "isError": true])
         }
     }
 

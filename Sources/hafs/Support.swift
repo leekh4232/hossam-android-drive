@@ -6,6 +6,45 @@ struct Failure: Error, CustomStringConvertible {
     init(_ text: String, code: Int32 = 1) { description = text; self.code = code }
 }
 
+/// 화면과 명령에 보일 오류 글. 맥의 파일 오류는 기술적인 영어 덩어리라 짧은 말로 바꾼다.
+func plain(_ error: Error) -> String {
+    if error is Failure || error is NFSStatus { return "\(error)" }
+    let error = error as NSError, cause = error.userInfo[NSUnderlyingErrorKey] as? NSError
+    let place = (error.userInfo[NSFilePathErrorKey] as? String ?? (error.userInfo[NSURLErrorKey] as? URL)?.path).map { ": \($0)" } ?? ""
+    let code = error.domain == NSPOSIXErrorDomain ? error.code : cause?.domain == NSPOSIXErrorDomain ? cause!.code : 0
+    return "맥의 파일을 다루지 못했습니다(\(code == 0 ? "\(error.domain) \(error.code)" : reason(Int32(code))))\(place)"
+}
+
+/// 맥의 파일 작업이 실패한 까닭
+func reason(_ code: Int32) -> String {
+    switch code {
+    case EACCES, EPERM: "권한 없음"
+    case ENOENT: "없는 경로"
+    case EEXIST: "같은 이름이 이미 있음"
+    case ENOSPC, EDQUOT: "저장 공간 부족"
+    case EROFS: "읽기 전용"
+    default: String(cString: strerror(code))
+    }
+}
+
+/// 전송하다가 신호를 받아 끝날 때 치울 것. 보통 때는 전송하는 쪽이 스스로 치운다.
+enum Leftovers {
+    private static let lock = NSLock()
+    private static var items: [UUID: () -> Void] = [:]
+    static func add(_ clean: @escaping () -> Void) -> UUID {
+        let id = UUID()
+        lock.sync { items[id] = clean }
+        return id
+    }
+    static func remove(_ id: UUID) { lock.sync { items[id] = nil } }
+    static func cleanOnSignal() {
+        onQuitSignal {
+            lock.sync { items }.values.forEach { $0() }
+            exit(130)
+        }
+    }
+}
+
 extension NSLocking {
     func sync<T>(_ body: () throws -> T) rethrows -> T {
         lock(); defer { unlock() }
@@ -141,7 +180,7 @@ final class LocalFile {
         path = directory.appendingPathComponent(prefix + randomHex(12)).path
         self.reserve = reserve
         let fd = open(path, O_RDWR | O_CREAT | O_EXCL, 0o600)
-        guard fd >= 0 else { throw Failure("임시 파일을 만들지 못함: \(String(cString: strerror(errno)))") }
+        guard fd >= 0 else { throw Failure("임시 파일을 만들지 못함(\(reason(errno))): \(directory.path)") }
         close(fd)
     }
 
@@ -214,6 +253,9 @@ final class LocalFile {
         }
     }
 
+    /// 신호를 받아 끝날 때 바로 지운다. 이미 원래 이름을 붙였으면 지우지 않는다.
+    func discard() { lock.sync { if !keep { unlink(path) } } }
+
     /// 적어 둔 것이 없으면 nil
     static func origin(of file: URL) -> Origin? {
         var data = Data(count: 8192)
@@ -232,7 +274,7 @@ final class LocalFile {
             chmod(path, 0o644)
             try FileManager.default.setAttributes([.modificationDate: mtime], ofItemAtPath: path)
             guard renamex_np(path, target.path, overwrite ? 0 : UInt32(RENAME_EXCL)) == 0 else {
-                throw Failure("맥에 저장하지 못함: \(target.path): \(String(cString: strerror(errno)))")
+                throw Failure("맥에 저장하지 못함(\(reason(errno))): \(target.path)")
             }
             (path, keep) = (target.path, true)
         }

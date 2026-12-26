@@ -80,6 +80,7 @@ struct Remote {
     func push(_ sources: [String], to target: String, overwrite: Bool) throws -> Copied {
         let folder = try folder(target)
         for source in sources { try Access.check(folder + "/" + URL(fileURLWithPath: source).lastPathComponent) }
+        try checkOverlap(sources.map { URL(fileURLWithPath: $0).lastPathComponent })
         var result = Tally(), overwrite = overwrite
         if overwrite, approve != nil {
             let old = try sources.flatMap { try replaced(URL(fileURLWithPath: $0), in: folder) }
@@ -90,6 +91,14 @@ struct Remote {
         for source in sources { try push(URL(fileURLWithPath: source), into: folder, overwrite, &result) }
         try adb.shell("sync", timeout: 120)
         return result.copied
+    }
+
+    /// 한 폴더에 넣을 것끼리 이름이 같으면 뒤의 것이 앞의 것을 덮어쓴다.
+    private func checkOverlap(_ names: [String]) throws {
+        var seen = Set<String>()
+        for name in names where !seen.insert(name.lowercased()).inserted {
+            throw Failure("이름이 같은 것을 한 번에 같은 폴더로 옮길 수 없습니다: \(name). 나누어 실행하세요.", code: 2)
+        }
     }
 
     private func askToReplace(_ paths: [String], where place: String) throws {
@@ -169,6 +178,8 @@ struct Remote {
         defer { try? file.close() }
         let size = UInt64(info.st_size)
         let part = "\(folder)/\(Store.ownPrefix)\(randomHex(8)).part"
+        let leftover = Leftovers.add { _ = try? Adb(serial: adb.serial).shell("rm -f -- \"$1\"", [part], timeout: 5) }
+        defer { Leftovers.remove(leftover) }
         let batch = result.files > 0 ? Transfer.Batch(left: result.files - result.saved.count - 1, finished: result.saved.count, done: result.bytes, size: result.size) : nil
         parts?.add(part)
         do {
@@ -189,6 +200,7 @@ struct Remote {
         guard isDirectory(folder.path) else { throw Failure("맥에 없는 폴더입니다: \(folder.path)") }
         var result = Tally()
         let found = try paths.map { try existing($0) }
+        try checkOverlap(found.map { name($0.path) })
         if overwrite, approve != nil { try askToReplace(try found.flatMap { try replaced($0.path, $0.entry, in: folder) }, where: "맥") }
         for (path, entry) in found { try pull(path, entry, into: folder, overwrite, &result) }
         return result.copied
@@ -208,6 +220,8 @@ struct Remote {
         guard entry.isFile else { return result.skipped.append(path) }
         guard !exists || (overwrite && !isDirectory(target.path)) else { throw Failure("같은 이름이 맥에 이미 있습니다: \(target.path). 덮어쓰려면 overwrite를 지정하세요.") }
         let part = try LocalFile(in: folder, prefix: Store.ownPrefix)
+        let leftover = Leftovers.add { part.discard() }
+        defer { Leftovers.remove(leftover) }
         var size: UInt64 = 0
         let report = reporter(path, entry.size)
         try adb.receive(path) { data in
@@ -268,7 +282,11 @@ struct Remote {
 
     /// 기기의 보관함으로 옮긴다. 확인 없이 부르면 무엇이 지워질지 알려 주고 멈춘다.
     func delete(_ paths: [String], recursive: Bool, confirm: Bool) throws -> Deleted {
-        let targets = try paths.map { try existing($0) }
+        // 함께 고른 폴더 안의 것은 폴더와 같이 옮겨진다. 따로 먼저 옮기면 되돌릴 때 자리가 어긋난다.
+        let found = try paths.map { try existing($0) }, keys = found.map { $0.path.lowercased() + "/" }
+        let targets = found.indices.filter { at in
+            !keys.indices.contains { $0 != at && keys[at].hasPrefix(keys[$0]) && (keys[at] != keys[$0] || $0 < at) }
+        }.map { found[$0] }
         var files = 0
         for (path, entry) in targets {
             try checkNotRoot(path)
@@ -355,6 +373,7 @@ enum Command {
                 let listing = try use(changes: false) { try $0.list(rest.first ?? "", limit: limit, offset: offset) }
                 show(listing, listing.items.map { "\($0.modified)  \($0.size.map(sizeText) ?? "-")\t\($0.name)\($0.type == "folder" ? "/" : "")" }.joined(separator: "\n"))
             case "push", "pull":
+                Leftovers.cleanOnSignal()
                 let target = rest.removeLast(), overwrite = options.has("--overwrite")
                 let result = try name == "push" ? use { try $0.push(rest, to: target, overwrite: overwrite) }
                                                 : use(changes: false) { try $0.pull(rest, to: target, overwrite: overwrite) }
@@ -379,8 +398,8 @@ enum Command {
             return 0
         } catch {
             let code = (error as? Failure)?.code ?? 1
-            if json { print(String(decoding: Problem(error: "\(error)", code: code).json, as: UTF8.self)) }
-            else { FileHandle.standardError.write(Data("\(error)\n".utf8)) }
+            if json { print(String(decoding: Problem(error: plain(error), code: code).json, as: UTF8.self)) }
+            else { FileHandle.standardError.write(Data("\(plain(error))\n".utf8)) }
             return code
         }
     }

@@ -12,6 +12,7 @@ struct Settings: Codable, Equatable {
     var sawGuide = false // 한 번이라도 연결했으면 처음 연결 안내를 접어 둔다.
     var sawCloseNotice = false
 
+    static let aiIsOff = "\(appName)의 AI 제어가 꺼져 있습니다. 켜려면 앱의 「설정」에서 「AI 제어 허용」을 켜세요."
     private static let url = Session.support.appendingPathComponent("settings.json")
     /// 읽지 못한 값이 있었는지. 파일에는 적지 않는다.
     private(set) var isDamaged = false
@@ -555,7 +556,7 @@ final class Hub {
     /// 명령줄과 MCP는 이 연결의 기기와 폴더를 받아 직접 전송하고, 진행 상황과 결과를 여기에 알린다.
     private func share(_ begin: Message, _ socket: Socket, _ reply: ((inout Message) -> Void) -> Void) {
         let who = begin.who ?? "명령"
-        guard who != "AI" || lock.sync({ settings.allowAI }) else { return reply { $0.error = "\(appName) 앱의 설정에서 AI 제어를 꺼 두었습니다." } }
+        guard who != "AI" || lock.sync({ settings.allowAI }) else { return reply { $0.error = Settings.aiIsOff } }
         guard let session = current else { return reply { $0.error = "기기가 연결되어 있지 않습니다. \(appName) 앱의 창에서 연결 상태를 확인하세요." } }
         guard begin.serial == nil || begin.serial == session.adb.serial, begin.testFolder == nil || "/sdcard/" + begin.testFolder! == session.root else {
             return reply { $0.error = "앱은 \(session.adb.serial)의 \(session.root)에 연결되어 있습니다. 다른 기기나 폴더를 쓰려면 앱에서 먼저 꺼내세요." }
@@ -621,7 +622,7 @@ final class Hub {
 func withRemote<T: Encodable>(_ who: String, _ title: String, _ options: Options, changes: Bool = false, _ body: (Remote) throws -> T) throws -> T {
     let isAI = who == "AI"
     guard let app = Control.connect() else {
-        guard !isAI || Settings.load().allowAI else { throw Failure("\(appName) 앱의 설정에서 AI 제어를 꺼 두었습니다.") }
+        guard !isAI || Settings.load().allowAI else { throw Failure(Settings.aiIsOff) }
         let (adb, root) = try connect(options)
         var remote = Remote(adb: adb, root: root)
         if isAI { remote.approve = { _, _, _, _ in throw Failure("AI가 지우거나 덮어쓰려면 사람의 확인이 필요합니다. \(appName) 앱을 켜고 다시 하세요.") } }

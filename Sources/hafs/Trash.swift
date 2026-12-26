@@ -121,7 +121,14 @@ final class Trash {
         let batch = try path(id)
         let names = try adb.list(batch).map(\.name)
         let allowed = names.filter { Access.allows("\(root)/\($0)") }
-        let text = try adb.shell("""
+        // 명령 하나의 길이에는 한도가 있어, 묶음에 이름이 많으면 나누어 옮긴다.
+        var groups: [[String]] = [], room = 0
+        for name in allowed.map(Adb.quote) {
+            room -= name.utf8.count + 1
+            if room < 0 { groups.append([]); room = 30_000 - name.utf8.count }
+            groups[groups.count - 1].append(name)
+        }
+        let text = try groups.map { try adb.shell("""
         cd "$1" || exit 1
         root=$2
         back() {
@@ -133,10 +140,10 @@ final class Trash {
                 else echo "$item"; fi
             done
         }
-        back \(allowed.map(Adb.quote).joined(separator: " "))
-        cd /; find "$1" -depth -type d -exec rmdir {} + 2>/dev/null
+        back \($0.joined(separator: " "))
         exit 0
-        """, [batch, root], timeout: 300)
+        """, [batch, root], timeout: 300) }.joined()
+        try adb.shell("find \"$1\" -depth -type d -exec rmdir {} + 2>/dev/null; exit 0", [batch], timeout: 300)
         let kept = names.filter { !allowed.contains($0) } + text.split(separator: "\n").map(String.init)
         return Restored(restored: kept.isEmpty, kept: kept)
     }
