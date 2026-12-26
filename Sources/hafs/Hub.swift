@@ -13,22 +13,44 @@ struct Settings: Codable, Equatable {
     var sawCloseNotice = false
 
     private static let url = Session.support.appendingPathComponent("settings.json")
-    static func load() -> Settings { (try? JSONDecoder.standard.decode(Settings.self, from: Data(contentsOf: url))) ?? Settings() }
-    func save() { try? json.write(to: Self.url, options: .atomic) }
+    /// 읽지 못한 값이 있었는지. 파일에는 적지 않는다.
+    private(set) var isDamaged = false
+
+    private enum CodingKeys: String, CodingKey { case autoConnect, openFinder, allowAI, sawTrashNotice, sawGuide, sawCloseNotice }
+
+    static func load() -> Settings {
+        do { return try JSONDecoder.standard.decode(Settings.self, from: Data(contentsOf: url)) } catch CocoaError.fileReadNoSuchFile { return Settings() } catch {
+            var settings = Settings() // 꺼 둔 것인지 알 수 없으므로 AI 제어는 끈다.
+            (settings.allowAI, settings.isDamaged) = (false, true)
+            return settings
+        }
+    }
+
+    /// 깨진 파일은 덮어쓰지 않고 이름을 바꾸어 남긴다.
+    mutating func save() {
+        if isDamaged {
+            guard rename(Self.url.path, Self.url.path + ".broken-\(Int(Date().timeIntervalSince1970))") == 0 else { return log("깨진 설정 파일을 옮기지 못해 새로 저장하지 않음") }
+            isDamaged = false
+        }
+        try? json.write(to: Self.url, options: .atomic)
+    }
 }
 
 extension Settings {
-    /// 이전 판이 저장한 파일에 없는 설정만 기본값으로 채운다. 하나가 없다고 전부 되돌리면 꺼 둔 AI 제어가 다시 켜진다.
+    /// 값마다 따로 읽는다. 이전 판이 저장한 파일에 없는 설정과 읽지 못한 값만 기본값으로 채우고, 읽지 못한 AI 제어는 끈다.
     init(from decoder: Decoder) throws {
         self.init()
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        func read(_ key: CodingKeys, _ value: inout Bool) throws { value = try values.decodeIfPresent(Bool.self, forKey: key) ?? value }
-        try read(.autoConnect, &autoConnect)
-        try read(.openFinder, &openFinder)
-        try read(.allowAI, &allowAI)
-        try read(.sawTrashNotice, &sawTrashNotice)
-        try read(.sawGuide, &sawGuide)
-        try read(.sawCloseNotice, &sawCloseNotice)
+        func read(_ key: CodingKeys, _ value: inout Bool, damaged: Bool) {
+            guard values.contains(key) else { return }
+            if let found = try? values.decode(Bool.self, forKey: key) { value = found } else { (value, isDamaged) = (damaged, true) }
+        }
+        read(.autoConnect, &autoConnect, damaged: true)
+        read(.openFinder, &openFinder, damaged: true)
+        read(.allowAI, &allowAI, damaged: false)
+        read(.sawTrashNotice, &sawTrashNotice, damaged: false)
+        read(.sawGuide, &sawGuide, damaged: false)
+        read(.sawCloseNotice, &sawCloseNotice, damaged: false)
     }
 }
 
