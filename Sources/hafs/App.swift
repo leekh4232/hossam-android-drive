@@ -281,12 +281,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             item("꺼내기", #selector(eject), enabled: now.isOpen && now.phase != .ejecting),
             .separator(),
             item("창 열기", #selector(showWindow)),
+            item("사용법", #selector(openManual)),
             item("종료", #selector(quit)),
         ]
         menu.items = items
     }
 
     @objc private func openFinder() { model.openFinder() }
+    @objc private func openManual() { NSWorkspace.shared.open(URL(string: "https://had.hossam.kr/manual.html")!) }
     @objc private func quit() { NSApp.terminate(nil) }
     @objc private func eject() {
         if model.now.isBusy { showWindow() } // 전송 중이면 창에서 묻는다.
@@ -311,6 +313,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             NSMenuItem(title: "닫기", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w"),
             NSMenuItem(title: "최소화", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m"),
         ]))
+        let manual = NSMenuItem(title: "\(appName) 사용법", action: #selector(openManual), keyEquivalent: "")
+        manual.target = self
+        let help = menu("도움말", [manual])
+        main.addItem(help)
+        NSApp.helpMenu = help.submenu
         return main
     }
 }

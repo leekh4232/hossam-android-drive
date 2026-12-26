@@ -2,7 +2,7 @@ import Foundation
 
 /// 이름과 판 번호는 여기서만 고친다. build.sh도 이 두 줄을 읽는다.
 let appName = "Hossam Android Drive"
-let appVersion = "0.1.0"
+let appVersion = "0.1.1"
 
 struct Settings: Codable, Equatable {
     var autoConnect = true

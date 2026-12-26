@@ -12,7 +12,7 @@ if not SERIAL.startswith("emulator-"): sys.exit("에뮬레이터에서만 시험
 SHOTS = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else None
 PARTS = sys.argv[3:] or ["names", "screens", "tray", "folder"]
 HERE = os.path.dirname(os.path.abspath(__file__))
-NAME, VERSION, DEVICE = "Hossam Android Drive", "0.1.0", "예시 태블릿"
+NAME, VERSION, DEVICE = "Hossam Android Drive", "0.1.1", "예시 태블릿"
 BUILT = os.path.abspath(f"{HERE}/../dist/{NAME}.app")
 ZIP = os.path.abspath(f"{HERE}/../dist/{NAME.replace(' ', '-')}-{VERSION}.zip")
 ADB = os.path.expanduser("~/Library/Android/sdk/platform-tools/adb")
@@ -219,7 +219,7 @@ def tray():
     mcp = Mcp(); mcp.delete("예시 안내문.pdf")
     check("AI 확인이 필요하면 창이 나옴", shown(True)); check("창에서 거절", press("취소") and mcp.answer()["isError"] and "안내문" in shell(f"ls {ROOT}")); mcp.process.terminate()
     ui("close"); check("두 번째부터 알림 없이 닫힘", shown(False))
-    menu = ui("menu"); check("메뉴 막대", all(t in menu for t in (DEVICE, "USB로 연결됨", "Finder에서 열기", "꺼내기", "창 열기", "종료")), menu)
+    menu = ui("menu"); check("메뉴 막대", all(t in menu for t in (DEVICE, "USB로 연결됨", "Finder에서 열기", "꺼내기", "창 열기", "사용법", "종료")), menu)
     ui("menu", "창 열기"); check("메뉴의 창 열기", shown(True))
     hidden()
     for number in range(4): sh("/bin/cp", f"{WORK}/예시 강의 녹화.mp4", f"{POINT}/녹화 {number}.mp4") # 하나로는 메뉴를 누르기 전에 전송이 끝난다.

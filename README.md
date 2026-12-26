@@ -4,6 +4,7 @@
 
 - 소개 페이지: <https://had.hossam.kr>
 - 그림으로 따라 하는 사용법: <https://had.hossam.kr/manual.html>
+- 앱에서 사용법 열기(0.1.1부터): 화면 맨 위의 「도움말」 > 「Hossam Android Drive 사용법」, 또는 메뉴 막대의 케이블 모양 아이콘 > 「사용법」
 - 내려받기: [최신 릴리스](https://github.com/leekh4232/hossam-android-drive/releases/latest)
 
 ![파일을 보내는 중인 앱 창](docs/app/transfer-light.png)
@@ -45,7 +46,7 @@ USB 디버깅을 허용한 컴퓨터는 기기의 파일과 설정을 다룰 수
 
 ## 설치
 
-1. 릴리스의 `Hossam-Android-Drive-0.1.0.zip`을 풀어 「응용 프로그램」 폴더로 이동
+1. 릴리스의 `Hossam-Android-Drive-0.1.1.zip`을 풀어 「응용 프로그램」 폴더로 이동
 2. 앱 열기. 애플의 공증을 받지 않아 처음에는 macOS가 막음
 3. 시스템 설정의 「개인정보 보호 및 보안」에서 「그래도 열기」 선택
 
@@ -149,7 +150,7 @@ xcode-select --install   # Command Line Tools가 없을 때만
 ```
 
 - `dist/Hossam Android Drive.app`: Apple 칩과 Intel 겸용 앱
-- `dist/Hossam-Android-Drive-0.1.0.zip`: 내려받기용 압축 파일. 서명과 실행 권한 유지
+- `dist/Hossam-Android-Drive-0.1.1.zip`: 내려받기용 압축 파일. 서명과 실행 권한 유지
 - 이름과 판 번호: `Sources/hafs/Hub.swift`의 `appName`, `appVersion`
 
 ## 라이선스
