@@ -2,12 +2,12 @@
 """명령줄과 MCP 시험.
 
 사용법: python3 -I tests/commands.py <기기 번호> [app]
-app을 붙이면 앱을 켜 두고 같은 시험을 앱의 연결로 한다. 붙이지 않으면 마운트하지 않는다.
+app을 붙이면 build.sh로 만든 앱을 창 없이 켜 두고 같은 시험을 앱의 연결로 한다. 붙이지 않으면 마운트하지 않는다.
 """
-import json, os, subprocess, sys, tempfile, time, unicodedata
+import glob, json, os, subprocess, sys, tempfile, time, unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import isolated
+import isolated, quiet
 
 SERIAL = sys.argv[1]
 APP = "app" in sys.argv[2:]
@@ -55,7 +55,7 @@ def command_line():
     code, out = cli("pull", "보냄", f"{WORK}/받음"); check("pull 폴더", code == 0 and out["files"] == 5, out)
     check("pull 내용 일치", open(f"{WORK}/받음/보냄/깊은/곳.bin", "rb").read() == open(f"{WORK}/보냄/깊은/곳.bin", "rb").read())
     code, out = cli("pull", "보냄", f"{WORK}/받음"); check("pull 같은 이름 거절", code == 1, out)
-    code, out = cli("pull", "--overwrite", "한글.txt", "보냄/한글.txt", f"{WORK}/받음"); check("pull --overwrite", code == 0 and open(f"{WORK}/받음/한글.txt").read() == "한글.txt", out)
+    code, out = cli("pull", "--overwrite", "보냄/한글.txt", f"{WORK}/받음"); check("pull --overwrite", code == 0 and open(f"{WORK}/받음/한글.txt").read() == "한글.txt", out)
     check("맥에 임시 파일 없음", not [n for _, _, f in os.walk(WORK) for n in f if n.startswith(".hafs-")])
     code, out = cli("mkdir", "새 폴더"); check("mkdir", code == 0, out)
     code, out = cli("mkdir", "새 폴더"); check("mkdir 같은 이름 거절", code == 1, out)
@@ -136,7 +136,7 @@ def status(): return json.loads(subprocess.run([HAFS, "status", "--json"], captu
 
 app = None
 if APP:
-    app = subprocess.Popen([HAFS, "app", "--serial", SERIAL, "--test-folder", FOLDER, "--adb", "/none", "--hidden", "--test-answer", "yes"], stderr=open("/tmp/hafs-app.log", "w"))
+    app = quiet.opened(glob.glob(f"{HERE}/../dist/*.app/Contents/MacOS/hafs")[0], "--serial", SERIAL, "--test-folder", FOLDER, "--adb", "/none", "--hidden", "--test-answer", "yes")
     for _ in range(60):
         time.sleep(0.25)
         if status()["phase"] == "connected": break

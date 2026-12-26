@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""보내기 전인 파일을 잃거나, 저장되지 않은 것을 저장됐다고 알리지 않는지 보는 시험. 마운트하지 않는다.
+"""한 번 고친 결함이 다시 생기지 않는지 보는 시험. 앞쪽은 파일을 잃거나 저장되지 않은 것을 저장됐다고 알리는 일, 뒤쪽은 나머지. 마운트하지 않는다.
 
 사용법: python3 -I tests/loss.py <에뮬레이터 번호> [hafs 실행 파일] [이름 ...]
 이름마다 새 홈 폴더와 시험 폴더를 쓰므로 여러 개를 함께 돌려도 된다. 기기를 가득 채우는 phone_full만 따로 돌린다.
 """
-import glob, hashlib, json, os, re, resource, shutil, socket, struct, subprocess, sys, time, unicodedata
+import contextlib, glob, hashlib, json, os, re, resource, shutil, signal, socket, struct, subprocess, sys, time, traceback, unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import isolated
+from fake_adb import FakeAdb
 from isolated import SUPPORT
 from nfs_client import *
 
@@ -31,7 +32,7 @@ def check(name, good, detail=""):
 def shell(command, timeout=120): return subprocess.run([ADB, "-s", SERIAL, "shell", command], capture_output=True, timeout=timeout).stdout.decode(errors="replace")
 def hafs(*args, timeout=120):
     p = subprocess.run([HAFS, *args], capture_output=True, text=True, timeout=timeout); return p.returncode, (p.stdout + p.stderr).strip()
-def cli(name, *args): return hafs(name, "--serial", SERIAL, "--test-folder", FOLDER, *args)
+def cli(name, *args, **more): return hafs(name, "--serial", SERIAL, "--test-folder", FOLDER, *args, **more)
 def state(): return json.loads(hafs("status", "--json")[1])
 def wait(condition, timeout=20):
     end = time.time() + timeout
@@ -48,11 +49,12 @@ def kept():
 
 
 class Server:
-    def __init__(self, files=None):
+    def __init__(self, files=None, adb=None):
         limit = (lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (files, files))) if files else None
         self.path = f"{isolated.HOME}/server.log"
         self.log = open(self.path, "w")
-        self.process = subprocess.Popen([HAFS, "start", "--serial", SERIAL, "--test-folder", FOLDER, "--no-mount"], stdout=self.log, stderr=self.log, preexec_fn=limit)
+        self.process = subprocess.Popen([HAFS, "start", "--serial", SERIAL, "--test-folder", FOLDER, "--no-mount"], stdout=self.log, stderr=self.log, preexec_fn=limit,
+                                        env={**os.environ, "ANDROID_ADB_SERVER_PORT": str(adb.port)} if adb else None)
         found = None
         while not found:
             if self.process.poll() is not None: raise RuntimeError(open(self.path).read())
@@ -182,13 +184,122 @@ def settings():
     backup = glob.glob(f"{path}.broken-*"); check("깨진 파일을 덮어쓰지 않고 남김", len(backup) == 1 and '"yes"' in open(backup[0]).read(), backup)
 
 
-def disk():
-    """맥의 디스크가 모자랄 때. 작은 디스크 이미지를 홈으로 쓴다."""
+def retry():
+    """답이 늦어 같은 요청이 다시 올 때와, 그 결과가 남은 동안 같은 이름의 새 요청이 올 때"""
+    adb = FakeAdb(SERIAL); s = Server(adb=adb); c, root = s.client, s.root
+    def once(proc, name, again=False): return c.raw(100003, proc, opaque(root) + opaque(name.encode()) + (b"\0" * 24 if proc == 9 else b""), again=again)[1].u32()
+    s.put("a.txt", b"1", done=True); saved(); check("같은 번호로 다시 온 삭제에 같은 답", (once(12, "a.txt"), once(12, "a.txt", True)) == (0, 0))
+    check("같은 번호로 다시 온 폴더 만들기에 같은 답", (once(9, "새 폴더"), once(9, "새 폴더", True)) == (0, 0))
+    s.put("b.txt", b"old", done=True); saved(); adb.rules = [("mv ", 5, None)]; first = once(12, "b.txt"); time.sleep(4)
+    check("늦은 삭제를 새 번호로 다시 물으면 끝난 결과를 줌", (first, once(12, "b.txt")) == (JUKEBOX, 0), first)
+    adb.rules = []; s.put("c.txt", b"old", done=True); saved(); adb.rules = [("mv ", 5, None)]; first = once(12, "c.txt"); time.sleep(4); adb.rules = []
+    s.put("c.txt", b"new", done=True); saved(); st = c.remove(root, "c.txt"); time.sleep(0.5)
+    check("그 사이 새로 만든 같은 이름도 실제로 지움", first == JUKEBOX and st == 0 and "c.txt" not in shell(f"ls {ROOT}"), (first, st, shell(f"ls {ROOT}")))
+    adb.rules = [("mkdir ", 5, None)]; first = once(9, "D"); time.sleep(4); adb.rules = []; c.rename(root, "D", root, "E"); st = c.mkdir(root, "D")
+    check("이름을 바꾼 뒤 새로 만든 폴더가 따로 생김", first == JUKEBOX and st == 0 and {"D", "E"} <= set(shell(f"ls {ROOT}").split()), (first, st, shell(f"ls {ROOT}"))); s.stop()
+
+
+def refused():
+    """기기가 받지 않는 항목을 넣을 때"""
+    s = Server(); c = s.client; now = lambda: (state().get("refused"), state().get("refusedReason"))
+    s.put("문서.txt", b"x", done=True); saved()
+    for name in (".문서.txt.swp", ".~lock.문서.txt#", ".#문서.txt"): c.create(s.root, name)
+    check("편집기의 임시 파일은 알리지 않음", now() == (None, None), now())
+    for reason, name, make in (("hidden", ".git", c.create), ("characters", "a?b", c.create), ("length", "가" * 86, c.create),
+                               ("link", "바로 가기", lambda h, n: c.nfs(10, opaque(h) + opaque(n.encode()) + b"\0" * 24 + opaque(b"/tmp")))):
+        folder = s.folder(f"묶음 {reason}"); st = make(folder, name)[0]; seen = now(); c.rmdir(s.root, f"묶음 {reason}")
+        check(f"거절한 까닭을 알림({reason})", st != 0 and seen == (name, reason), (st, seen))
+    check("Finder가 치운 폴더가 보관함에 남지 않음", "묶음" not in cli("trash", "--json")[1], cli("trash", "--json")[1])
+    saved(); st = c.rename(s.root, "문서.txt", s.root, "문서.TXT"); check("파일 이름의 대소문자만 바꾸기", st == 0 and "문서.TXT" in shell(f"ls {ROOT}"), shell(f"ls {ROOT}")); s.stop()
+
+
+def huge():
+    """파일이 가질 수 없는 크기와 위치"""
+    s = Server(); st, h = s.put("a.txt", b"abc", done=True); saved(); answers = []
+    for at in (1 << 43, 1 << 63, (1 << 64) - 1):
+        for ask in (lambda: s.client.write(h, at, b"x"), lambda: s.client.readfile(h, at, 10)[0], lambda: s.client.setattr(h, size=at)):
+            try: answers.append(ask())
+            except OSError as error: answers.append(repr(error)); break
+    check("오류로 답함", all(isinstance(a, int) for a in answers) and 0 not in answers[::3] + answers[2::3], answers)
+    check("앱이 끝나지 않고 파일도 그대로", s.process.poll() is None and shell(f"cat {ROOT}/a.txt") == "abc"); s.stop()
+
+
+def resent():
+    """이어서 보낸 뒤 unsent에 빈 폴더가 남지 않음"""
+    s = Server(); a = s.folder("가"); s.client.mkdir(a, "나"); b = s.client.lookup(a, "나")[1]; s.put("x.txt", b"x", b, done=True); hafs("cancel")
+    where = [d for d, _, n in os.walk(f"{HOME}/hafs/unsent") if "x.txt" in n]; open(f"{where[0]}/.DS_Store", "w").close(); hafs("resend")
+    check("이어서 보냄", wait(lambda: state()["unsent"] == 0 and "x.txt" in shell(f"ls {ROOT}/가/나")), hafs("status")[1]); time.sleep(0.5)
+    left = [d for d, _, _ in os.walk(f"{HOME}/hafs/unsent")][1:]; check("빈 폴더를 치움", not left, left); s.stop()
+
+
+def command():
+    """명령줄에서 고친 것"""
+    base = isolated.HOME; cli("ls")
+    def mac(path, data=b"x"): os.makedirs(os.path.dirname(f"{base}/{path}"), exist_ok=True); open(f"{base}/{path}", "wb").write(data); return f"{base}/{path}"
+    code, out = cli("push", "--overwrite", mac("가/x.txt", b"1"), mac("나/X.txt", b"2"), ""); check("이름이 겹치는 것을 함께 넣으면 거절", code == 2 and "x.txt" not in shell(f"ls {ROOT}").lower(), (code, out))
+    shell(f"mkdir {ROOT}/A {ROOT}/B; echo 1 > {ROOT}/A/x.txt; echo 2 > {ROOT}/A/y.txt; echo 3 > {ROOT}/B/x.txt"); os.mkdir(f"{base}/받음")
+    code, out = cli("pull", "A/x.txt", "B/x.txt", f"{base}/받음"); check("이름이 겹치는 것을 함께 가져오면 거절", code == 2 and not os.listdir(f"{base}/받음"), (code, out))
+    code, out = cli("rm", "A/x.txt", "A", "A", "--recursive", "--confirm", "--json"); check("폴더와 그 안의 것을 함께 지우면 한 번만 셈", code == 0 and json.loads(out)["files"] == 2, out)
+    cli("restore", json.loads(cli("trash", "--json")[1])[0]["id"]); check("제자리로 되돌아옴", shell(f"cd {ROOT}; find A -type f | sort").split() == ["A/x.txt", "A/y.txt"], shell(f"find {ROOT}"))
+    names = "긴 이름을 가진 파일 여러 개를 한꺼번에 지웠다가 되돌리는 시험" * 2; shell(f"cd {ROOT}; mkdir 많음; i=0; while [ $i -lt 400 ]; do : > \"{names} $i.txt\"; i=$((i+1)); done")
+    paths = [f"{names} {i}.txt" for i in range(400)]; before = shell(f"ls {ROOT} | wc -l")
+    code, out = cli("rm", *paths, "--confirm", timeout=300); found = json.loads(cli("trash", "--json")[1])
+    codes = [cli("restore", b["id"])[0] for b in found]; check("이름이 긴 400개를 한 번에 되돌림", code == 0 and set(codes) == {0} and shell(f"ls {ROOT} | wc -l") == before, (code, out[-300:], codes, shell(f"ls {ROOT} | wc -l"), before))
+    for args in (("status", "--jsn"), ("stop", "--forse"), ("stop", "지금"), ("resend", "x"), ("cancel", "--all")):
+        code, out = hafs(*args); check(f"틀린 옵션 거절: {' '.join(args)}", code == 2, (code, out))
+    secret = mac("비밀.txt"); os.chmod(secret, 0); code, out = cli("push", secret, ""); check("권한이 없으면 짧은 한국어로 알림", code == 1 and "권한 없음" in out and "Error" not in out and len(out) < 200, out)
+    adb = FakeAdb(SERIAL); adb.rules = [("touch --", 0, lambda text: text.replace("touch --", "false --"))]; fresh = f"{FOLDER}-new"
+    p = subprocess.run([HAFS, "ls", "--serial", SERIAL, "--test-folder", fresh], capture_output=True, env={**os.environ, "ANDROID_ADB_SERVER_PORT": str(adb.port)}, timeout=30)
+    check("시험 폴더를 다 만들지 못하면 빈 폴더를 남기지 않음", p.returncode == 1 and shell(f"[ -e /sdcard/{fresh} ] && echo 있음") == "", p.stderr.decode()); shell(f"rmdir /sdcard/{fresh}")
+
+
+def stopped():
+    """전송을 신호로 멈출 때"""
+    cli("ls"); shell(f"fallocate -l 800000000 {ROOT}/큰.bin"); inbox = f"{isolated.HOME}/받음"; os.mkdir(inbox); big = f"{isolated.HOME}/보냄.bin"; open(big, "wb").truncate(800_000_000)
+    for number in (signal.SIGINT, signal.SIGTERM):
+        for args, seen in ((("pull", "큰.bin", inbox), lambda: os.listdir(inbox)), (("push", big, ""), lambda: [n for n in shell(f"ls -A {ROOT}").split() if n.endswith(".part")])):
+            p = subprocess.Popen([HAFS, args[0], "--serial", SERIAL, "--test-folder", FOLDER, *args[1:]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            started = wait(seen, 15); p.send_signal(number); code = p.wait(20); time.sleep(0.5); check(f"{args[0]}을 {number.name}으로 멈추면 임시 파일을 치움", started and code != 0 and not seen(), (started, code, seen()))
+
+
+def ai_off():
+    """AI 제어를 껐을 때"""
+    os.makedirs(SUPPORT, exist_ok=True); open(f"{SUPPORT}/settings.json", "w").write('{"allowAI":false}')
+    names = ("hafs_list_devices", "hafs_volume_status", "hafs_list_files", "hafs_list_deleted", "hafs_delete")
+    asks = "".join(json.dumps({"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": n, "arguments": {}}}) + "\n" for i, n in enumerate(names))
+    p = subprocess.run([HAFS, "mcp", "--serial", SERIAL], input=asks, capture_output=True, text=True, timeout=30)
+    replies = {r["id"]: r["result"] for r in map(json.loads, p.stdout.splitlines())}
+    for i, name in enumerate(names):
+        text = replies[i]["content"][0]["text"]; check(f"{name}: 꺼져 있다는 것과 켜는 법만 답함", replies[i].get("isError") and "AI 제어 허용" in text and SERIAL not in text, text)
+
+
+def disk_read():
+    """맥의 공간이 1GB보다 적을 때 가져오기. 작은 디스크 이미지를 홈으로 쓴다."""
+    cli("ls"); shell(f"cd {ROOT}; echo -n small > 작은.txt; fallocate -l 400000000 큰.bin; for i in 1 2 3 4 5; do fallocate -l 60000000 $i.bin; done")
+    with small_disk() as point:
+        s = Server(); find = lambda name: s.client.lookup(s.root, name)[1]
+        st, data = s.client.readfile(find("작은.txt"), 0, 100)[:2]; check("작은 파일은 받음", st == 0 and data == b"small", (st, shutil.disk_usage(point).free)); done = []
+        for i in range(1, 6):
+            h = find(f"{i}.bin"); done.append(all(s.client.readfile(h, at, 65536)[0] == 0 for at in range(0, 60_000_000, 65536))); time.sleep(6)
+        check("이미 가져온 파일의 사본이 자리를 차지하지 않음", all(done), done)
+        st = s.client.readfile(find("큰.bin"), 0, 100)[0]; check("모자라면 이름과 까닭을 알림", st != 0 and wait(lambda: "큰.bin" in nfc(state().get("problem") or ""), 3), (st, state().get("problem"))); s.stop()
+
+
+@contextlib.contextmanager
+def small_disk():
     global HOME
     image, point = f"{isolated.HOME}/disk.dmg", f"{isolated.HOME}/disk"; os.mkdir(point); run = lambda *a: subprocess.run(a, capture_output=True, text=True, check=True)
-    run("/usr/bin/hdiutil", "create", "-size", "750m", "-fs", "APFS", "-volname", "hafs-loss", image); run("/usr/bin/hdiutil", "attach", "-nobrowse", "-mountpoint", point, image)
+    run("/usr/bin/hdiutil", "create", "-size", "750m", "-fs", "APFS", "-volname", f"hafs-loss-{os.getpid()}", image); run("/usr/bin/hdiutil", "attach", "-nobrowse", "-mountpoint", point, image)
     HOME = os.environ["CFFIXED_USER_HOME"] = point
-    try:
+    try: yield point
+    finally:
+        if os.path.exists(f"{point}/Library/Application Support/hafs/control.sock"): hafs("stop", "--force")
+        os.environ["CFFIXED_USER_HOME"] = isolated.HOME; run("/usr/bin/hdiutil", "detach", "-force", point); os.remove(image); os.rmdir(point)
+
+
+def disk():
+    """맥의 디스크가 모자랄 때. 작은 디스크 이미지를 홈으로 쓴다."""
+    with small_disk() as point:
         s = Server(); s.put("앞서 넣은 것.txt", b"only", done=True); st, h = s.client.create(s.root, "큰 영상.mp4"); block, at = os.urandom(65536), 0
         while st == 0 and at < 800_000_000: st = s.client.write(h, at, block); at += 65536
         free = shutil.disk_usage(point).free; check("맥의 디스크를 끝까지 채우지 않음", st == 28 and free > 400_000_000, (st, free))
@@ -196,8 +307,6 @@ def disk():
         time.sleep(3); check("덜 쓴 파일을 보내지 않음", "큰 영상" not in shell(f"ls {ROOT}"))
         s.stop("--force"); left = kept(); check("앞서 넣은 파일은 무사", "only" in shell(f"cat '{ROOT}/앞서 넣은 것.txt'") or left.get("앞서 넣은 것.txt") == b"only", list(left))
         check("덜 쓴 파일은 따로 남김", "?큰 영상.mp4" in left, list(left))
-    finally:
-        os.environ["CFFIXED_USER_HOME"] = isolated.HOME; run("/usr/bin/hdiutil", "detach", "-force", point); os.remove(image); os.rmdir(point)
 
 
 def phone_full():
@@ -222,13 +331,14 @@ def phone_full():
     finally: shell(f"rm -f {fill}")
 
 
-TESTS = [moved_folder, blocked, partial, killed, open_deleted, trash_case, many, room, settings, disk, phone_full]
+TESTS = [moved_folder, blocked, partial, killed, open_deleted, trash_case, many, room, settings, disk,
+         retry, refused, huge, resent, command, stopped, ai_off, disk_read, phone_full]
 try:
     for test in TESTS:
         if rest and test.__name__ not in rest: continue
         print(f"[{test.__name__}] {test.__doc__.splitlines()[0]}", flush=True)
         try: test()
-        except Exception as error: check(f"{test.__name__}가 끝까지 돎", False, repr(error))
+        except Exception: check(f"{test.__name__}가 끝까지 돎", False, traceback.format_exc()[-600:])
         finally:
             if os.path.exists(f"{SUPPORT}/control.sock"): subprocess.run([HAFS, "stop", "--force"], capture_output=True, timeout=30)
             shell(f"rm -rf {ROOT}")

@@ -36,9 +36,10 @@ class Client:
     def __init__(self, port, uid=None):
         self.s = socket.create_connection(("127.0.0.1", port), 40)
         self.uid = os.getuid() if uid is None else uid
-        self.xid = 1
-    def raw(self, program, proc, body, version=3):
-        self.xid += 1
+        self.xid = int.from_bytes(os.urandom(3), "big") # 연결마다 달라야 다른 연결의 요청과 섞이지 않는다.
+    def raw(self, program, proc, body, version=3, again=False):
+        """again이면 앞 요청의 번호를 그대로 쓴다. 연결이 다시 이어졌을 때 macOS가 하는 일과 같다."""
+        self.xid += not again
         cred = struct.pack(">I", 0) + opaque(b"t") + struct.pack(">III", self.uid, 20, 0)
         msg = struct.pack(">IIIIII", self.xid, 0, 2, program, version, proc) + struct.pack(">I", 1) + opaque(cred) + b"\0" * 8 + body
         start = time.time()

@@ -4,11 +4,11 @@
 사용법: python3 -I tests/access.py <기기 번호> <nfs|commands|app|mounted>
 su를 쓸 수 있는 에뮬레이터에서만 돈다. 시험용 파일은 새로 만들고 끝나면 그것만 지운다.
 """
-import json, os, re, subprocess, sys, tempfile, time
+import glob, json, os, re, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import isolated
+import isolated, quiet
 from isolated import HOME, POINT, mounted
 from nfs_client import *
 
@@ -232,8 +232,9 @@ try:
     prepare(); log = open("/tmp/hafs-access.log", "w")
     if WHAT != "commands":
         dog = isolated.watchdog(400, 20)
-        mode = {"nfs": ["start", "--all", "--no-mount"], "mounted": ["start", "--all"], "app": ["app", "--adb", "/none", "--hidden", "--test-answer", "yes"]}[WHAT]
-        server = subprocess.Popen([HAFS, *mode, "--serial", SERIAL], stdout=log, stderr=log, stdin=subprocess.DEVNULL)
+        mode = {"nfs": ["start", "--all", "--no-mount"], "mounted": ["start", "--all"]}.get(WHAT)
+        server = subprocess.Popen([HAFS, *mode, "--serial", SERIAL], stdout=log, stderr=log, stdin=subprocess.DEVNULL) if mode else \
+            quiet.opened(glob.glob(f"{HERE}/../dist/*.app/Contents/MacOS/hafs")[0], "--adb", "/none", "--hidden", "--test-answer", "yes", "--serial", SERIAL)
         ready = {"nfs": lambda: "서버만 켰습니다" in open("/tmp/hafs-access.log").read(), "mounted": mounted, "app": lambda: json.loads(hafs("status", "--json"))["phase"] == "connected"}[WHAT]
         check("전체 연결", wait(ready))
     if WHAT == "nfs": port, path = re.search(r"포트 (\d+) 경로 (.+)", open("/tmp/hafs-access.log").read()).groups(); nfs((int(port), path))

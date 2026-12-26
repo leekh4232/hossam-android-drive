@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
-"""앱의 흐름 시험. 자동 연결, 보관함, AI 삭제 확인, 전송 중 끊김과 이어서 보내기, 꺼낸 뒤 다시 꽂기, 볼륨을 쓰는 중에 끝내기를 본다.
+"""앱의 흐름 시험. 자동 연결, 보관함, AI 삭제 확인, 전송 중 끊김과 이어서 보내기, 꺼낸 뒤 다시 꽂기, 볼륨을 쓰는 중에 끝내기, 기기 두 대를 본다.
 
-사용법: python3 -I tests/app.py <기기 번호> <light|dark>
-먼저 build.sh로 앱을 만든다. 앱은 정한 기기와 시험 폴더에만 연결하고 Finder 창을 열지 않는다. 창 그림은 window.py가 찍는다.
+사용법: python3 -I tests/app.py <기기 번호> <light|dark> [앱 안의 hafs] [이름 ...]
+화면에 창을 띄우지 않는다(quiet.py). 앱 안의 hafs를 주면 그 앱을 그대로 열고, 단추를 누르는 부분만 건너뛴다. 창 그림은 quiet.py와 window.py가 찍는다.
 """
-import glob, hashlib, json, os, plistlib, signal, subprocess, sys, tempfile, time
+import glob, hashlib, json, os, shutil, signal, subprocess, sys, tempfile, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import isolated
+import isolated, quiet
+from fake_adb import FakeAdb
 from isolated import HOME, POINT, mounted
 
 SERIAL, LOOK = sys.argv[1:3]
 HERE = os.path.dirname(os.path.abspath(__file__))
-HAFS = glob.glob(f"{HERE}/../dist/*.app/Contents/MacOS/hafs")[0]
+rest = sys.argv[3:]
+BUILT = bool(rest and "/" in rest[0])
+HAFS = rest.pop(0) if BUILT else quiet.build()
 ADB = os.path.expanduser("~/Library/Android/sdk/platform-tools/adb")
 FOLDER = "hafs-app"; ROOT = f"/sdcard/{FOLDER}"
 WORK = tempfile.mkdtemp(prefix="hafs-", dir="/tmp")
@@ -37,30 +40,22 @@ def wait(condition, timeout=20):
         time.sleep(0.1)
     return False
 
-def start(tab):
+def launch(tab, adb=None):
+    """adb를 주면 그 가짜 서버의 기기를 모두 쓴다."""
     global app
-    app = subprocess.Popen([HAFS, "app", "--serial", SERIAL, "--test-folder", FOLDER, "--adb", "/none", "--hidden", "--appearance", LOOK, "--tab", tab], stderr=open("/tmp/hafs-app.log", "a"))
+    app = (quiet.opened if BUILT else quiet.Quiet)(HAFS, *([] if adb else ["--serial", SERIAL]), "--test-folder", FOLDER, "--adb", "/none", "--hidden", "--appearance", LOOK, "--tab", tab,
+                                                   env={"ANDROID_ADB_SERVER_PORT": str(adb.port)} if adb else None)
+
+def start(tab):
+    launch(tab)
     check(f"저절로 연결({tab})", wait(lambda: state()["phase"] == "connected"), state().get("problem"))
 
 def quit():
     app.send_signal(signal.SIGTERM); check("끝낼 때 꺼냄", app.wait(30) == 0 and not mounted())
 
-PRESS = """import ApplicationServices
-import Foundation
-func value(_ e: AXUIElement, _ k: String) -> AnyObject? { var v: AnyObject?; AXUIElementCopyAttributeValue(e, k as CFString, &v); return v }
-func find(_ e: AXUIElement, _ name: String) -> AXUIElement? {
-    let names = [kAXTitleAttribute, kAXDescriptionAttribute].compactMap { value(e, $0) as? String }
-    if value(e, kAXRoleAttribute) as? String == "AXButton", names.contains(name) { return e }
-    for c in value(e, kAXChildrenAttribute) as? [AXUIElement] ?? [] { if let f = find(c, name) { return f } }
-    return nil
-}
-guard AXIsProcessTrusted() else { print("권한 없음"); exit(0) }
-let app = AXUIElementCreateApplication(pid_t(CommandLine.arguments[1])!)
-guard let button = find(app, CommandLine.arguments[2]) else { print("없음"); exit(0) }
-print(AXUIElementPerformAction(button, kAXPressAction as CFString) == .success ? "누름" : "실패")"""
 def press(name):
-    """우리 앱 창의 단추만 누른다. 손쉬운 사용 권한이 없으면 False"""
-    result = sh(f"{WORK}/press", str(app.pid), name).stdout.strip()
+    """우리 앱 창의 단추만 누른다."""
+    result = app.ask("press", name)
     if result != "누름": print(f"      단추 「{name}」: {result}")
     return result == "누름"
 
@@ -143,9 +138,27 @@ def busy_quit():
     check("보내던 파일이 기기나 unsent에 온전히 있음", saved or (left and open(left[0], "rb").read() == data), shell(f"ls -la {ROOT}"))
 
 
+def phones():
+    """기기 없이 켤 때, 두 대일 때, Finder에서 꺼낼 때"""
+    adb = FakeAdb(SERIAL, []); save = lambda auto: open(f"{isolated.SUPPORT}/settings.json", "w").write(json.dumps({"autoConnect": auto, "openFinder": False, "sawGuide": True}))
+    os.makedirs(isolated.SUPPORT, exist_ok=True); save(False); shutil.rmtree(f"{HOME}/hafs/unsent", ignore_errors=True); left = f"{HOME}/hafs/unsent/1-emulator5584"; os.makedirs(left); open(f"{left}/전에 남은 글.txt", "w").write("x")
+    launch("기기", adb); check("기기가 없어도 전에 남은 파일을 알림", wait(lambda: state()["unsent"] == 1, 8), state()["unsent"])
+    time.sleep(1); BUILT or check("기기가 없을 때 다시 연결을 누르면 알림", press("다시 연결") and wait(lambda: "찾지 못했" in (state().get("problem") or ""), 3), state().get("problem"))
+    quit(); save(True); adb.plug("FAKEA", "FAKEB"); launch("기기", adb)
+    on = lambda serial: wait(lambda: (state()["phase"], state().get("serial")) == ("connected", serial), 20); check("두 대 가운데 하나에 연결", on("FAKEA"), state())
+    hafs("stop"); check("꺼내면 남은 기기에 연결", on("FAKEB"), state().get("serial"))
+    hafs("stop"); time.sleep(5); check("둘 다 꺼냈으면 다시 연결하지 않음", state()["phase"] == "ejected", (state()["phase"], state().get("serial")))
+    adb.plug("FAKEB"); time.sleep(1); adb.plug("FAKEA", "FAKEB"); check("다시 꽂은 기기만 연결", on("FAKEA"), state().get("serial"))
+    sh("/bin/ls", POINT); adb.rules = [("sync:", 4, None)]; sh("/bin/cp", file("늦은 글.txt", b"late"), POINT); adb.plug("FAKEA"); out = sh("/sbin/umount", POINT)
+    check("Finder에서 꺼내면 꺼내는 중으로 보임", wait(lambda: state()["phase"] == "ejecting", 3), (state()["phase"], out.stderr)); adb.rules = []
+    check("남은 전송을 마치고 꺼냄", wait(lambda: state()["phase"] == "ejected", 40) and "late" in shell(f"cat {ROOT}/늦은*"), state()["phase"]); quit()
+
+
 dog = isolated.watchdog(300)
-open(f"{WORK}/press.swift", "w").write(PRESS); sh("/usr/bin/swiftc", f"{WORK}/press.swift", "-o", f"{WORK}/press")
-try: device(); ai(); transfer(); busy_quit()
+TESTS = [transfer, busy_quit, phones] if BUILT else [device, ai, transfer, busy_quit, phones] # ai는 device가 만든 파일을 쓴다.
+try:
+    for test in TESTS:
+        if not rest or test.__name__ in rest: test()
 finally:
     if app and app.poll() is None: app.terminate(); app.wait(30)
     if mounted(): hafs("stop", "--force")
