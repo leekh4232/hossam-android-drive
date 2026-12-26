@@ -5,7 +5,7 @@
 먼저 build.sh로 앱을 만든다. 그림에 시험 폴더 문구가 없도록 에뮬레이터의 /sdcard 전체에 연결하므로 에뮬레이터만 받는다.
 번들 ID를 바꾼 사본과 따로 둔 홈 폴더를 써서, 설치해 쓰고 있는 앱과 그 설정을 건드리지 않는다. 창 그림은 우리 창 하나만 찍는다.
 """
-import glob, hashlib, json, os, plistlib, signal, subprocess, sys, tempfile, time
+import glob, hashlib, json, os, plistlib, signal, subprocess, sys, tempfile, time, unicodedata
 
 SERIAL = sys.argv[1]
 if not SERIAL.startswith("emulator-"): sys.exit("에뮬레이터에서만 시험합니다.")
@@ -225,7 +225,9 @@ def tray():
     for number in range(4): sh("/bin/cp", f"{WORK}/예시 강의 녹화.mp4", f"{POINT}/녹화 {number}.mp4") # 하나로는 메뉴를 누르기 전에 전송이 끝난다.
     wait(busy); ui("close"); shown(False)
     menu = ui("menu"); check("메뉴의 전송 상태", "개를 전송하는 중" in menu, menu)
-    ui("menu", "꺼내기"); check("전송 중 꺼내기는 창에서 물음", shown(True) and press("마친 뒤 꺼내기"))
+    ui("menu", "꺼내기"); check("전송 중 꺼내기는 창에서 물음", shown(True) and wait(lambda: "그때까지 케이블을 뽑지 마세요" in ui("texts"), 5) and state()["progress"]["waiting"] > 0 and state()["phase"] == "connected", state())
+    ui("press", "마친 뒤 꺼내기") # 누르면 창이 바로 닫혀 답이 「실패」로 온다. 눌렸는지는 앱의 상태로 본다.
+    check("물음에 답하면 꺼내기 시작", wait(lambda: state()["phase"] in ("ejecting", "ejected"), 5), state()["phase"])
     check("마친 뒤 꺼냄", wait(lambda: state()["phase"] == "ejected", 60) and not mounted() and state()["unsent"] == 0 and str(os.path.getsize(f"{WORK}/예시 강의 녹화.mp4")) in shell(f"stat -c %s {ROOT}/*.mp4"))
     ui("close"); shown(False); ui("menu", "종료"); check("메뉴의 종료", wait(lambda: not running()))
 
@@ -245,8 +247,8 @@ def hidden():
 def refused():
     """거절된 복사가 만든 폴더는 흔적 없이 치우고, 원래 있던 것과 사용자가 만든 폴더는 그대로 두거나 보관함에 남긴다."""
     global pid
-    hidden = ".숨은 메모" # 나머지 둘은 기기가 받지 않는 문자가 파일과 폴더 이름에 든 경우다.
-    sources = {name: f"{WORK}/거절 시험 {number}" for number, name in enumerate([hidden, "왜?.txt", "10:30 회의/메모.txt"])}
+    hidden, long = ".숨은 메모", "가" * 86 # 나머지는 기기가 받지 않는 문자가 파일과 폴더 이름에 들거나, 이름이 255바이트를 넘는 경우다.
+    sources = {name: f"{WORK}/거절 시험 {number}" for number, name in enumerate([hidden, "왜?.txt", "10:30 회의/메모.txt", long, f"{long}/메모.txt"])}
     for name, source in sources.items(): os.makedirs(os.path.dirname(f"{source}/1강/깊은 곳/{name}")); open(f"{source}/1강/깊은 곳/{name}", "w").write("원본"); open(f"{source}/1강/본문.txt", "w").write("본문")
     def finder(command): return subprocess.run(["/usr/bin/osascript", "-e", f'with timeout of 30 seconds\ntell application "Finder" to {command}\nend timeout'], capture_output=True, text=True, timeout=40)
     def item(path): return f'(POSIX file "{path}" as alias)'
@@ -256,6 +258,8 @@ def refused():
     prepare(sawTrashNotice=True); pid = 0; pid = launch("user")
     check("내 에뮬레이터에 연결", wait(lambda: state()["phase"] == "connected") and state()["serial"] == SERIAL, state())
     shell(f"mkdir -p {ROOT}/원래/빈것 && echo 원래 > {ROOT}/원래/원래.txt"); time.sleep(6) # 맥이 새 목록을 읽게 한다.
+    fits = "각" * 40 # 자모를 나누면 360바이트, 합치면 120바이트
+    sh("/bin/cp", f"{WORK}/예시 안내문.pdf", f"{POINT}/{unicodedata.normalize('NFD', fits)}"); check("자모를 합치면 짧은 이름은 저장", wait(lambda: fits in shell(f"ls {ROOT}").split()))
     for name, source in sources.items():
         out = finder(f"duplicate {item(source)} to {item(POINT + '/원래')}")
         check(f"{name}: Finder 복사가 거절됨", out.returncode != 0 and state().get("refused") == hidden, (out.stdout + out.stderr, state().get("refused")))

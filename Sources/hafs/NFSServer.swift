@@ -308,7 +308,8 @@ final class NFSServer {
             out.u32(Self.transfer); out.u64(1 << 42); out.u32(1); out.u32(0); out.u32(0x18)
         case 20: // PATHCONF
             present(node, &out)
-            out.u32(1); out.u32(255); [true, true, true, true].forEach { out.bool($0) }
+            // 기기의 한도는 255바이트지만 맥 파일 이름의 최대(765바이트)로 답한다. 255로 답하면 macOS가 자모를 합치기 전 길이로 먼저 거절하고, 앱은 거절된 줄 모른다.
+            out.u32(1); out.u32(765); [true, true, true, true].forEach { out.bool($0) }
         case 21: // COMMIT
             store.commit(node)
             change(node, &out); out.u64(verifier)

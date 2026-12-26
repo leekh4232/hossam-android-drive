@@ -67,6 +67,11 @@ try:
     st, r = c.nfs(4, opaque(root) + struct.pack(">I", 0x3f)); r.post(); check("접근 권한", r.u32() == 0x1f)
     check("바로 가기 만들기 거절", c.nfs(10, opaque(root) + opaque(b"l") + b"\0" * 24 + opaque(b"t"))[0] == NOTSUPP)
 
+    # 거절된 복사가 만든 폴더. 30초가 지난 뒤 맨 끝에서 지워 본다.
+    for name in ("거절", "다시 씀"):
+        c.mkdir(root, name); st, again = c.lookup(root, name); c.create(again, "가" * 86)
+    time.sleep(2.5); st, used = c.create(again, "사용자.txt"); c.write(used, 0, b"1", 2); refused_at = time.time()
+
     small = os.urandom(200_001)
     st, f = c.create(root, "작은 파일.bin"); check("만들기", st == 0)
     for at in range(0, len(small), 65536): st |= c.write(f, at, small[at:at + 65536])
@@ -132,6 +137,12 @@ try:
     big = 50_000_000; shell(f"head -c {big} /dev/urandom > {ROOT}/big.bin"); time.sleep(5.5)
     st, h = c.lookup(root, "big.bin"); st, data, _ = c.readfile(h, big - 1000, 1000)
     check("큰 파일 뒷부분 먼저 읽기", data == shell(f"tail -c 1000 {ROOT}/big.bin"))
+
+    time.sleep(max(0, refused_at + 31 - time.time())); c.remove(again, "사용자.txt")
+    check("거절된 복사의 폴더 삭제", c.rmdir(root, "거절") == c.rmdir(root, "다시 씀") == 0)
+    kept = shell(f"ls {ROOT}/.hafs-trash/*").decode().split("\n")
+    check("30초 뒤에 치워도 보관함에 흔적 없음", "거절" not in kept, kept)
+    check("거절 뒤 다시 쓴 폴더는 보관함에 남음", "다시 씀" in kept, kept)
 
     log.seek(0); check("서버 살아 있음", server.poll() is None)
     print(f"가장 느린 응답 {Client.slowest:.2f}초")

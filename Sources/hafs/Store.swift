@@ -36,12 +36,17 @@ final class Staged {
 /// 거절된 복사를 Finder가 치우는 것인지, 사용자가 지우는 것인지 가리는 데만 쓴다. 가릴 수 없으면 사용자가 지운 것으로 본다.
 final class CopyRun {
     private var lastChange = Date()
-    private var refusedAt = Date.distantPast
+    private var refusedAt: Date?
+    private var reused = false // 쉬었다가 다시 쓴 묶음은 사용자가 쓰는 폴더일 수 있다.
 
     /// 사람이 새 폴더를 만들고 그 안에 복사를 시작하는 사이보다 짧게 둔다.
     var continues: Bool { lastChange.timeIntervalSinceNow > -2 }
-    var wasRefused: Bool { refusedAt.timeIntervalSinceNow > -30 }
-    func changed() { lastChange = Date() }
+    /// Finder는 거절 알림을 닫은 뒤에야 폴더를 치운다. 그때까지 얼마나 걸릴지 모르므로 다시 쓴 묶음에만 기한을 둔다.
+    var wasRefused: Bool { refusedAt.map { !reused || $0.timeIntervalSinceNow > -30 } ?? false }
+    func changed() {
+        if !continues { reused = true }
+        lastChange = Date()
+    }
     func refuse() { if continues { refusedAt = Date() } }
 }
 
@@ -215,11 +220,11 @@ final class Store {
         return name
     }
 
-    /// 새로 만들 이름을 확인한다. 받지 않는 문자로 거절하면 Finder가 만들다 만 폴더를 치우므로 그 묶음에 적어 둔다.
+    /// 새로 만들 이름을 확인한다. 받지 않는 문자나 길이로 거절하면 Finder가 만들다 만 폴더를 치우므로 그 묶음에 적어 둔다.
     private func newName(_ name: String, in dir: Node) throws -> String {
-        do { return try Self.validName(name) } catch NFSStatus.inval {
+        do { return try Self.validName(name) } catch {
             lock.sync { dir.copyRun?.refuse() }
-            throw NFSStatus.inval
+            throw error
         }
     }
 
