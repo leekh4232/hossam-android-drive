@@ -139,6 +139,7 @@ final class Download {
     private var ended = false
     private var error: Error?
     private var lastUsed = Date()
+    private var given: UInt64 = 0
     let file: LocalFile
 
     init(file: LocalFile) { self.file = file }
@@ -159,7 +160,11 @@ final class Download {
     }
 
     var failed: Bool { condition.sync { error != nil } }
-    var idle: Bool { condition.sync { lastUsed.timeIntervalSinceNow < -120 } }
+    func isIdle(for seconds: TimeInterval) -> Bool { condition.sync { ended && lastUsed.timeIntervalSinceNow < -seconds } }
+    /// 처음부터 끝까지 한 번 읽은 만큼 내주었는지
+    func isRead(_ size: UInt64) -> Bool { condition.sync { given >= size } }
+
+    func gave(_ count: Int) { condition.sync { given += UInt64(count) } }
 
     /// `end`까지 받기를 기다린다. 제한 시간 안에 오지 않으면 맥에 잠시 뒤 다시 오라고 한다.
     func wait(until end: UInt64) throws {
@@ -193,6 +198,7 @@ final class Store {
     private let flusher: Flusher
     private var nodes: [UInt64: Node] = [:]
     private var nextID: UInt64 = 10
+    private var reading: [Node] = [] // 읽으려고 받은 사본이 있는 파일. 먼저 받은 것부터
     private var offlineAt: Date?
     private var offline: Bool { offlineAt != nil }
     private var draining = false
@@ -210,8 +216,8 @@ final class Store {
     var onRefused: (Refused) -> Void = { _ in }
     /// 기기에서 같은 이름의 다른 종류가 생겨, 보내기 전인 파일을 맥에 남겼을 때 부른다.
     var onKept: (Kept) -> Void = { _ in }
-    /// 맥의 공간이 모자라 볼륨에 쓰지 못했을 때 부른다.
-    var onMacFull: () -> Void = {}
+    /// 맥의 공간이 모자라 볼륨에 쓰지 못했을 때, 또는 `reading`을 가져오지 못했을 때 부른다.
+    var onMacFull: (_ reading: String?) -> Void = { _ in }
 
     init(adb: Adb, root: String, session: URL, parts: PartList, openDeleted: OpenDeleted) {
         self.adb = adb; self.root = root; self.session = session; self.parts = parts; self.openDeleted = openDeleted
@@ -472,20 +478,50 @@ final class Store {
         guard offset < size else { return Data() }
         let download = try startDownload(node)
         try download.wait(until: min(offset + UInt64(count), size))
-        return try download.file.read(offset: offset, count: count)
+        let data = try download.file.read(offset: offset, count: count)
+        download.gave(data.count)
+        return data
     }
 
     private func startDownload(_ node: Node) throws -> Download {
         try lock.sync {
             if let download = node.download, !download.failed { return download }
             guard node.onPhone else { throw NFSStatus.io }
-            let free = try FileManager.default.attributesOfFileSystem(forPath: session.path)[.systemFreeSize] as? UInt64 ?? 0
-            guard free > node.size + 1_000_000_000 else { hafs.log("맥의 남은 공간이 모자라 받지 않음: \(node.name)"); throw NFSStatus.io }
-            let download = Download(file: try newFile())
+            // 작은 파일은 여유가 적어도 받는다.
+            let reserve = node.size < 10_000_000 ? Self.reserve / 10 : Self.reserve
+            func fits() throws -> Bool { try FileManager.default.attributesOfFileSystem(forPath: session.path)[.systemFreeSize] as? UInt64 ?? 0 > node.size + reserve }
+            dropRead(toFit: node.size)
+            if try !fits() { dropRead(toFit: .max) }
+            guard try fits() else {
+                hafs.log("맥의 남은 공간이 모자라 받지 않음: \(node.name)")
+                onMacFull(node.name)
+                throw NFSStatus.io
+            }
+            let download = Download(file: try LocalFile(in: session, reserve: reserve))
             let path = self.path(node)
             node.download = download
+            if !reading.contains(where: { $0 === node }) { reading.append(node) }
             downloads.addOperation { [adb] in download.run(adb: adb, path: path) }
             return download
+        }
+    }
+
+    /// 읽으려고 받아 둔 사본을 지운다. 다 읽은 것은 바로, 나머지는 120초 뒤에 지운다.
+    /// 큰 폴더를 가져올 때 사본이 쌓이지 않게, 새로 받을 것(`size`)까지 1GB를 넘으면 쓰지 않는 오래된 것부터 지운다.
+    private func dropRead(toFit size: UInt64? = nil) {
+        reading.removeAll { node in
+            guard let download = node.download else { return true }
+            guard download.isIdle(for: download.isRead(node.size) ? 5 : 120) else { return false }
+            node.download = nil
+            return true
+        }
+        guard let size else { return }
+        var total = reading.reduce(0) { $0 + $1.size }
+        reading.removeAll { node in
+            guard total > 1_000_000_000 - min(size, 1_000_000_000), node.download?.isIdle(for: 5) == true else { return false }
+            total -= node.size
+            node.download = nil
+            return true
         }
     }
 
@@ -499,7 +535,7 @@ final class Store {
         return try jobs.run("stage \(node.id)") { [self] in
             let staged = Staged(try newFile())
             staged.dirty = false
-            do { try staged.file.copyContents(from: download.file) } catch NFSStatus.nospc { onMacFull(); throw NFSStatus.nospc }
+            do { try staged.file.copyContents(from: download.file) } catch NFSStatus.nospc { onMacFull(nil); throw NFSStatus.nospc }
             return lock.sync {
                 if let other = node.staged { return other }
                 node.staged = staged
@@ -522,7 +558,7 @@ final class Store {
                 } catch {
                     staged.torn = true
                     staged.failure = error as? NFSStatus == .nospc ? "맥의 저장 공간이 모자라 다 받지 못했습니다." : "맥에 임시로 보관하지 못했습니다."
-                    if error as? NFSStatus == .nospc { onMacFull() }
+                    if error as? NFSStatus == .nospc { onMacFull(nil) }
                     throw error
                 }
                 staged.version += 1
@@ -727,6 +763,7 @@ final class Store {
     func tick() {
         lock.sync {
             guard !offline else { return }
+            dropRead()
             var waiting = false
             defer {
                 if waiting && idle { (batchCount, batchBytes, recent) = (0, 0, []) }
@@ -734,7 +771,6 @@ final class Store {
                 idle = !waiting
             }
             for node in nodes.values {
-                if let download = node.download, download.idle { node.download = nil }
                 guard let staged = node.staged, !node.localOnly else { continue }
                 if staged.dirty {
                     waiting = true

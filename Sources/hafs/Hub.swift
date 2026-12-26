@@ -322,8 +322,10 @@ final class Hub {
                 }
             }
         }
-        session.store.onMacFull = { [self] in
-            DispatchQueue.global().async { [self] in lock.sync { problem = "맥의 저장 공간이 모자라 볼륨에 다 넣지 못했습니다. 기기로 보내기 전에 맥에 잠시 보관할 자리가 필요합니다. 맥의 공간을 비운 뒤 다시 넣어 주세요." } }
+        session.store.onMacFull = { [self] reading in
+            let text = reading.map { "맥의 저장 공간이 모자라 「\($0)」 파일을 가져오지 못했습니다. 가져오는 동안 맥에 사본을 잠시 두므로 파일 크기의 두 배와 여유 공간이 필요합니다. 맥의 공간을 비운 뒤 다시 해 주세요." }
+                ?? "맥의 저장 공간이 모자라 볼륨에 다 넣지 못했습니다. 기기로 보내기 전에 맥에 잠시 보관할 자리가 필요합니다. 맥의 공간을 비운 뒤 다시 넣어 주세요."
+            DispatchQueue.global().async { [self] in lock.sync { problem = text } }
         }
         session.onTrash = { [self] count in
             if count > 0 { note("나", "\(count)개 삭제, 보관함에 넣음") }
