@@ -241,6 +241,11 @@ def command():
     code, out = cli("pull", "A/x.txt", "B/x.txt", f"{base}/받음"); check("이름이 겹치는 것을 함께 가져오면 거절", code == 2 and not os.listdir(f"{base}/받음"), (code, out))
     code, out = cli("rm", "A/x.txt", "A", "A", "--recursive", "--confirm", "--json"); check("폴더와 그 안의 것을 함께 지우면 한 번만 셈", code == 0 and json.loads(out)["files"] == 2, out)
     cli("restore", json.loads(cli("trash", "--json")[1])[0]["id"]); check("제자리로 되돌아옴", shell(f"cd {ROOT}; find A -type f | sort").split() == ["A/x.txt", "A/y.txt"], shell(f"find {ROOT}"))
+    shell(f"cd {ROOT}; mkdir -p Case/Inner; echo 1 > Case/Inner/x.txt; echo 2 > Case/File.txt")
+    for name, real in (("case/file.TXT", "Case/File.txt"), ("case/inner", "Case/Inner"), ("case", "Case")):
+        code, out = cli("rm", name, "--recursive", "--confirm", "--json"); check(f"대소문자를 다르게 적어도 지움: {name}", code == 0 and json.loads(out)["deleted"] == [f"{ROOT}/{real}"] and shell(f"[ -e {ROOT}/{real} ] && echo 있음") == "", (code, out))
+    for batch in json.loads(cli("trash", "--json")[1])[:3]: cli("restore", batch["id"])
+    code, out = cli("mv", "case", "옮김"); check("대소문자를 다르게 적어도 옮기고, 되돌린 것도 온전함", code == 0 and shell(f"cd {ROOT}/옮김; find . -type f | sort").split() == ["./File.txt", "./Inner/x.txt"], (code, out, shell(f"find {ROOT}")))
     names = "긴 이름을 가진 파일 여러 개를 한꺼번에 지웠다가 되돌리는 시험" * 2; shell(f"cd {ROOT}; mkdir 많음; i=0; while [ $i -lt 400 ]; do : > \"{names} $i.txt\"; i=$((i+1)); done")
     paths = [f"{names} {i}.txt" for i in range(400)]; before = shell(f"ls {ROOT} | wc -l")
     code, out = cli("rm", *paths, "--confirm", timeout=300); found = json.loads(cli("trash", "--json")[1])

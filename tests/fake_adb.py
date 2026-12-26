@@ -8,19 +8,22 @@ import socket, threading, time
 class FakeAdb:
     def __init__(self, serial, names=None):
         assert serial.startswith("emulator-")
-        self.serial, self.names = serial, list(names or [serial])
+        self.serial, self.names = serial, list([serial] if names is None else names)
         self.change = threading.Condition()
         self.rules = [] # (명령에 든 글, 기다릴 초, 명령을 바꾸는 함수나 None)
         self.seen = []
-        self.listener = socket.create_server(("127.0.0.1", 0)); self.port = self.listener.getsockname()[1]
-        threading.Thread(target=self._accept, daemon=True).start()
+        self.serve(0)
+
+    def serve(self, port):
+        self.listener = socket.create_server(("127.0.0.1", port)); self.port = self.listener.getsockname()[1]
+        threading.Thread(target=self._accept, args=(self.listener,), daemon=True).start()
 
     def plug(self, *names):
         with self.change: self.names = list(names); self.change.notify_all()
 
-    def _accept(self):
+    def _accept(self, listener):
         while True:
-            c = self.listener.accept()[0]; threading.Thread(target=self._serve, args=(c,), daemon=True).start()
+            c = listener.accept()[0]; threading.Thread(target=self._serve, args=(c,), daemon=True).start()
 
     @staticmethod
     def _read(c, n):

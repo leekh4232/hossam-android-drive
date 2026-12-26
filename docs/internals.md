@@ -229,7 +229,7 @@ tests/emulator.sh                                  # 포트 5584로 켜기
 python3 -I tests/nfs_direct.py emulator-5584       # 마운트 없이 서버 확인
 python3 -I tests/commands.py emulator-5584         # 명령줄과 MCP
 python3 -I tests/commands.py emulator-5584 app     # 같은 시험을 앱의 연결로
-python3 -I tests/app.py emulator-5584 light        # 앱의 흐름과 단추. 도중에 기기 연결을 끊으므로 다른 시험과 함께 돌리지 않음
+python3 -I tests/app.py emulator-5584 light        # 앱의 흐름과 단추. 폴더 고르기, 묻는 창, Finder는 띄우지 않고 무엇을 띄우려 했는지만 봄. 도중에 기기 연결을 끊으므로 다른 시험과 함께 돌리지 않음
 python3 -I tests/quiet.py /tmp/screens             # 창의 모든 상태를 밝게, 어둡게 그림으로 뽑기. 기기 없이
 python3 -I tests/window.py emulator-5584 docs/app # 창, 메뉴 막대, 저장 상태. 문서의 창 그림도 새로 만듦
 python3 -I tests/loss.py emulator-5584             # 파일을 잃을 수 있는 상황과 고친 결함. 기기를 채우는 phone_full은 이름을 적을 때만
