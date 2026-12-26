@@ -283,6 +283,7 @@ pre { padding: 18px 22px; border-radius: 12px; background: var(--surface); line-
 
 /* 처음 준비 */
 .start { margin-top: var(--gap); }
+.start .lead { margin-top: 16px; }
 .start ol { display: grid; gap: 40px 88px; margin-top: 48px; list-style: none; counter-reset: step; }
 .start ol li { position: relative; min-width: 0; padding-left: 48px; counter-increment: step; }
 .start ol li::before { content: counter(step); position: absolute; left: 0; top: 0; color: var(--link); font-size: 1.5rem; font-weight: 700; line-height: 1.7rem; }
