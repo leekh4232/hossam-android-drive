@@ -2,7 +2,7 @@ import Foundation
 
 enum NFSStatus: UInt32, Error {
     case ok = 0, perm = 1, noent = 2, io = 5, acces = 13, exist = 17, notdir = 20, isdir = 21, inval = 22
-    case nospc = 28, nametoolong = 63, notempty = 66, stale = 70, badhandle = 10001, notsupp = 10004, jukebox = 10008
+    case fbig = 27, nospc = 28, nametoolong = 63, notempty = 66, stale = 70, badhandle = 10001, notsupp = 10004, jukebox = 10008
 }
 
 extension NFSStatus: CustomStringConvertible {
@@ -10,6 +10,7 @@ extension NFSStatus: CustomStringConvertible {
         switch self {
         case .noent: "없는 경로"
         case .nospc: "맥의 저장 공간 부족"
+        case .fbig: "너무 큰 파일"
         case .nametoolong: "너무 긴 경로"
         case .jukebox: "응답이 늦음"
         default: "파일 오류(\(rawValue))"
@@ -584,7 +585,7 @@ final class Store {
         let name = try newName(name, in: dir)
         try checkAccess(dir, name)
         try load(dir)
-        return try jobs.run("mkdir \(dir.id) \(name)") { [self] in
+        return try jobs.run("mkdir \(dir.id) \(name)", holds: { [self] made in lock.sync { dir.child(name) === made } }) { [self] in
             try phoneLock.sync {
                 let (path, run, exists) = try lock.sync { () -> (String, CopyRun, Bool) in
                     if dir.child(name) != nil { throw NFSStatus.exist }
@@ -606,7 +607,7 @@ final class Store {
     }
 
     func remove(_ dir: Node, _ name: String, directory: Bool) throws {
-        try jobs.run("remove \(dir.id) \(name)") { [self] in
+        try jobs.run("remove \(dir.id) \(name)", holds: { [self] in lock.sync { dir.child(name) == nil } }) { [self] in
             let node = try lookup(dir, name)
             guard node.isDirectory == directory else { throw directory ? NFSStatus.notdir : NFSStatus.isdir }
             // macOS는 파일마다 ._ 파일을 만들었다 지운다. 보낼 일이 없는 파일이므로 기기 작업이 끝나기를 기다리지 않는다.
@@ -634,8 +635,10 @@ final class Store {
     }
 
     func rename(_ from: Node, _ oldName: String, _ to: Node, _ newName: String) throws {
-        let newName = try Self.validName(newName)
-        try jobs.run("rename \(from.id) \(oldName) \(to.id) \(newName)") { [self] in
+        let newName = try self.newName(newName, in: to)
+        _ = try jobs.run("rename \(from.id) \(oldName) \(to.id) \(newName)", holds: { [self] moved in
+            lock.sync { to.child(newName) === moved && moved.name == newName }
+        }) { [self] () -> Node in
             let node = try lookup(from, oldName)
             let deleting = newName.hasPrefix(Access.openDeleted) && !node.isDirectory && !node.localOnly
             if !deleting && !Self.isJunk(newName) { try checkAccess(to, newName) }
@@ -682,6 +685,7 @@ final class Store {
                     relabel(node)
                 }
             }
+            return node
         }
     }
 

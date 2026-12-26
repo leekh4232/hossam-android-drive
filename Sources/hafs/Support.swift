@@ -278,6 +278,7 @@ func run(_ path: String, _ arguments: [String], timeout: TimeInterval) -> (statu
 
 /// 오래 걸리는 기기 작업을 맡는다. 제한 시간을 넘기면 `jukebox`(잠시 뒤 다시)로 답하고,
 /// 맥이 같은 요청을 다시 보내면 이미 돌고 있는 작업의 결과를 준다.
+/// macOS는 jukebox를 받으면 4초부터 30초까지 쉬었다가 새 요청 번호로 다시 묻는다. 번호로는 새 요청과 가릴 수 없어, 그 결과가 지금도 맞는지 본다.
 final class Jobs {
     private final class Job {
         let group = DispatchGroup()
@@ -292,10 +293,13 @@ final class Jobs {
 
     init() { queue.maxConcurrentOperationCount = 8 }
 
-    func run<T>(_ key: String, patience: TimeInterval = Jobs.patience, _ body: @escaping () throws -> T) throws -> T {
+    /// `holds`는 앞서 끝난 작업의 결과가 지금도 맞는지. 아니면 그 사이 같은 이름으로 새로 온 요청이므로 다시 한다.
+    func run<T>(_ key: String, patience: TimeInterval = Jobs.patience, holds: (T) -> Bool = { _ in true }, _ body: @escaping () throws -> T) throws -> T {
         let job: Job = lock.sync {
-            jobs = jobs.filter { $0.value.finishedAt.map { $0.timeIntervalSinceNow > -90 } ?? true }
-            if let job = jobs[key] { return job }
+            jobs = jobs.filter { $0.value.finishedAt.map { $0.timeIntervalSinceNow > -35 } ?? true }
+            if let job = jobs[key] {
+                guard case .success(let old)? = job.result, !holds(old as! T) else { return job }
+            }
             let job = Job()
             jobs[key] = job
             job.group.enter()

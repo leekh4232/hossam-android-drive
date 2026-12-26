@@ -38,9 +38,44 @@ struct Reader {
     }
 }
 
+/// 만들기, 지우기, 이름 바꾸기에 한 답. 연결이 다시 이어지면 맥은 답을 받지 못한 요청을 같은 번호로 또 보낸다.
+/// 다시 실행하면 이미 끝난 일이 「없는 파일」로 실패하거나 그 사이 새로 생긴 파일을 지우므로, 앞의 답을 그대로 준다.
+private final class Answered {
+    private final class Entry { let done = DispatchGroup(); var reply: Data? }
+    private static let changes: Set<UInt32> = [2, 8, 9, 12, 13, 14] // SETATTR, CREATE, MKDIR, REMOVE, RMDIR, RENAME
+    private let lock = NSLock()
+    private var recent: [Data: Entry] = [:], older: [Data: Entry] = [:]
+    private var turned = Date()
+
+    func isChange(_ request: Data) -> Bool {
+        var input = Reader(request)
+        guard (try? input.bytes(12)) != nil, (try? input.u32()) == 100003, (try? input.u32()) != nil, let procedure = try? input.u32() else { return false }
+        return Self.changes.contains(procedure)
+    }
+
+    /// 요청 번호까지 모두 같은 요청만 같은 것으로 본다.
+    func reply(to request: Data, _ answer: (Data) -> Data?) -> Data? {
+        let (entry, isNew) = lock.sync { () -> (Entry, Bool) in
+            if turned.timeIntervalSinceNow < -60 { (older, recent, turned) = (recent, [:], Date()) }
+            if let entry = recent[request] ?? older[request] { return (entry, false) }
+            let entry = Entry()
+            entry.done.enter()
+            recent[request] = entry
+            return (entry, true)
+        }
+        guard isNew else { entry.done.wait(); return entry.reply }
+        entry.reply = answer(request)
+        // 「잠시 뒤 다시」는 끝난 답이 아니다.
+        if entry.reply?.dropFirst(24).prefix(4).elementsEqual(withUnsafeBytes(of: NFSStatus.jukebox.rawValue.bigEndian, Array.init)) != false { lock.sync { recent[request] = nil } }
+        entry.done.leave()
+        return entry.reply
+    }
+}
+
 /// NFSv3(RFC 1813)와 MOUNT 규격 가운데 맥이 쓰는 부분. 127.0.0.1에서만 받는다.
 final class NFSServer {
     static let transfer: UInt32 = 65536
+    private static let largest: UInt64 = 1 << 42 // 파일 하나의 최대 크기. 더 큰 값은 맥의 파일 함수가 받지 못한다.
     let store: Store
     /// 마운트할 때 한 번만 쓰는 경로. 다른 사용자가 볼 수 있어도, 한 번 쓰고 나면 통하지 않는다.
     /// Finder가 마지막 부분을 창 제목으로 쓰므로 기기 이름을 붙인다. 한글이 들어가면 macOS가 마운트를 거절한다.
@@ -56,6 +91,7 @@ final class NFSServer {
     private var mountOpen = true
     private var connections: [ObjectIdentifier: Socket] = [:]
     private let uid = getuid(), gid = getgid()
+    private let answered = Answered()
 
     init(store: Store, title: String) throws {
         self.store = store
@@ -111,7 +147,7 @@ final class NFSServer {
             let request = message
             message = Data()
             requests.addOperation {
-                guard let reply = self.answer(request) else { return socket.abort() }
+                guard let reply = self.answered.isChange(request) ? self.answered.reply(to: request, self.answer) : self.answer(request) else { return socket.abort() }
                 var framed = Writer()
                 framed.u32(0x8000_0000 | UInt32(reply.count))
                 writing.sync { try? socket.write(framed.data + reply) }
@@ -231,7 +267,10 @@ final class NFSServer {
     }
 
     private func apply(_ changes: Changes, to node: Node) throws {
-        if let size = changes.size { try store.setSize(node, size) }
+        if let size = changes.size {
+            guard size <= Self.largest else { throw NFSStatus.fbig }
+            try store.setSize(node, size)
+        }
         if let mtime = changes.mtime { try store.setTime(node, mtime) }
     }
 
@@ -272,6 +311,7 @@ final class NFSServer {
             out.u32(try input.u32() & (node.isDirectory ? 0x1f : 0x0d))
         case 6: // READ
             let offset = try input.u64(), count = Int(min(try input.u32(), Self.transfer))
+            guard offset <= Self.largest else { throw NFSStatus.inval }
             let data = try store.read(node, offset: offset, count: count)
             present(node, &out)
             out.u32(UInt32(data.count))
@@ -281,6 +321,7 @@ final class NFSServer {
             let offset = try input.u64()
             _ = try input.u32()
             let stable = try input.u32() != 0, data = try input.opaque()
+            guard offset <= Self.largest else { throw NFSStatus.fbig }
             try store.write(node, offset: offset, data: data, stable: stable)
             change(node, &out)
             out.u32(UInt32(data.count)); out.u32(stable ? 2 : 0); out.u64(verifier)
@@ -310,7 +351,7 @@ final class NFSServer {
         case 19: // FSINFO
             present(node, &out)
             for _ in 0..<2 { out.u32(Self.transfer); out.u32(Self.transfer); out.u32(4096) }
-            out.u32(Self.transfer); out.u64(1 << 42); out.u32(1); out.u32(0); out.u32(0x18)
+            out.u32(Self.transfer); out.u64(Self.largest); out.u32(1); out.u32(0); out.u32(0x18)
         case 20: // PATHCONF
             present(node, &out)
             // 기기의 한도는 255바이트지만 맥 파일 이름의 최대(765바이트)로 답한다. 255로 답하면 macOS가 자모를 합치기 전 길이로 먼저 거절하고, 앱은 거절된 줄 모른다.
@@ -318,7 +359,7 @@ final class NFSServer {
         case 21: // COMMIT
             store.commit(node)
             change(node, &out); out.u64(verifier)
-        default: throw NFSStatus.notsupp // 바로 가기와 특수 파일
+        default: throw NFSStatus.notsupp
         }
     }
 
