@@ -12,7 +12,7 @@ if not SERIAL.startswith("emulator-"): sys.exit("에뮬레이터에서만 시험
 SHOTS = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else None
 PARTS = sys.argv[3:] or ["names", "screens", "tray", "refused", "folder"]
 HERE = os.path.dirname(os.path.abspath(__file__))
-NAME, VERSION, DEVICE = "Hossam Android Drive", "0.1.1", "예시 태블릿"
+NAME, VERSION, DEVICE = "Hossam Android Drive", "0.1.2", "예시 태블릿"
 BUILT = os.path.abspath(f"{HERE}/../dist/{NAME}.app")
 ZIP = os.path.abspath(f"{HERE}/../dist/{NAME.replace(' ', '-')}-{VERSION}.zip")
 ADB = os.path.expanduser("~/Library/Android/sdk/platform-tools/adb")
