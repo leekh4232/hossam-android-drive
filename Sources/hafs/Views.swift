@@ -350,13 +350,14 @@ private struct DevicePanel: View {
             Text("Finder에서 파일을 끌어다 넣고, 이름을 바꾸고, 지우실 수 있습니다.").fixedSize(horizontal: false, vertical: true)
             if let root = now.root, root != "/sdcard" { Fine("시험용 폴더 \(root)만 연결했습니다.") }
             Actions {
-                Button("Finder에서 열기") { model.openFinder() }.buttonStyle(Push(kind: .primary))
+                Button("Finder에서 열기") { model.openFinder() }.buttonStyle(Push(kind: .primary)).disabled(now.phase == .ejecting)
                 FolderButton(model: model)
                 Button { model.eject() } label: { Label("꺼내기", systemImage: "eject") }.buttonStyle(Push()).disabled(now.phase == .ejecting)
             }
             if !now.trash.isEmpty { TrashList(model: model) }
         } else {
             if now.unsent > 0 { UnsentNotice(model: model) }
+            CheckNotice(model: model)
             if now.phase == .ejected || !now.settings.autoConnect || now.problem != nil {
                 Actions { Button("다시 연결") { model.act { $0.connect() } }.buttonStyle(Push(kind: .primary)) }
             }
@@ -440,7 +441,7 @@ private struct UnsentNotice: View {
     var body: some View {
         let open = model.now.isOpen
         Notice(kind: .bad, title: "\(model.now.unsent)개를 보내지 못했습니다",
-               text: "보내지 못한 파일은 맥에 남겨 두었습니다. " + (open ? "이어서 보내면 남은 파일만 원래 자리에 넣습니다." : "케이블을 다시 꽂으면 이어서 보낼 수 있습니다.")) {
+               text: "보내지 못한 파일은 맥에 남겨 두었습니다. " + (open ? "이어서 보내면 남은 파일만 원래 폴더에 넣습니다. 같은 이름이 이미 있으면 「이름 2」로 넣어 둘 다 남깁니다." : "케이블을 다시 꽂으면 이어서 보낼 수 있습니다.")) {
             Button("Finder에서 보기") { model.showUnsent() }.buttonStyle(Push())
             Button("이어서 보내기") { model.act { $0.resendUnsent() } }.buttonStyle(Push(kind: .primary)).disabled(!open || model.now.isBusy)
         }
@@ -593,6 +594,7 @@ private struct SettingsPanel: View {
             toggle("로그인할 때 열기", Binding { model.opensAtLogin } set: { model.opensAtLogin = $0 })
             toggle("AI 제어 허용", model.setting(\.allowAI))
         }
+        if LoginItem.needsApproval { Fine(LoginItem.approval) }
         if let error = model.loginError { Text(error).foregroundColor(Tint.dangerText) }
         Fine("창을 닫아도 메뉴 막대에서 계속 켜져 있습니다. 끝내려면 메뉴 막대 아이콘에서 「종료」를 누르세요.")
         Fine("AI의 삭제와 덮어쓰기는 항상 이 창에서 확인받습니다. 끌 수 없습니다.")

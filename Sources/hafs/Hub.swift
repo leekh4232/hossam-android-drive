@@ -2,7 +2,7 @@ import Foundation
 
 /// 이름과 판 번호는 여기서만 고친다. build.sh도 이 두 줄을 읽는다.
 let appName = "Hossam Android Drive"
-let appVersion = "0.1.5"
+let appVersion = "0.1.6"
 
 struct Settings: Codable, Equatable {
     var autoConnect = true
@@ -181,7 +181,7 @@ final class Hub {
     private var devices: [(serial: String, state: String)] = []
     private var session: Session?
     private var connecting = false, ejecting = false, ejected = false
-    private var held: String? // 꺼냈거나 연결하지 못한 기기. 다시 꽂거나 단추를 누를 때까지 저절로 연결하지 않는다.
+    private var held: Set<String> = [] // 꺼냈거나 연결하지 못한 기기. 다시 꽂거나 단추를 누를 때까지 저절로 연결하지 않는다.
     private var deviceName: String?
     private var problem: String?
     private var noServer = false // problem이 adb 서버에 닿지 못한 까닭인지
@@ -259,7 +259,7 @@ final class Hub {
                 } catch {
                     lock.sync {
                         devices = []
-                        if session == nil { (noServer, problem) = (true, "\(error)") }
+                        if session == nil { (noServer, problem) = (true, plain(error)) }
                     }
                     review()
                 }
@@ -271,10 +271,11 @@ final class Hub {
     /// 기기나 설정이 바뀔 때마다, 끊긴 연결을 정리하고 새로 연결할 기기를 고른다.
     private func review() {
         let (gone, next) = lock.sync { () -> (Session?, String?) in
-            if let held, !devices.contains(where: { $0.serial == held }) { self.held = nil; ejected = false }
+            let gone = held.subtracting(devices.map(\.serial))
+            if !gone.isEmpty { held.subtract(gone); if held.isEmpty { ejected = false } }
             let usable = devices.filter { $0.state == "device" }.map(\.serial)
             if let session { return (usable.contains(session.adb.serial) ? nil : session, nil) }
-            return (nil, config.hasWindow && settings.autoConnect && !connecting ? usable.first { $0 != held } : nil)
+            return (nil, config.hasWindow && settings.autoConnect && !connecting ? usable.first { !held.contains($0) } : nil)
         }
         gone?.disconnected()
         if let next { connect(next) }
@@ -284,13 +285,22 @@ final class Hub {
 
     /// 단추를 눌러 연결한다. 꺼낸 기기도 다시 연결한다.
     func connect() {
-        if let phone = lock.sync({ devices.first { $0.state == "device" }?.serial }) { connect(phone) }
+        let found = lock.sync { () -> String? in
+            let phone = devices.first { $0.state == "device" }?.serial
+            if phone == nil, session == nil, !noServer {
+                problem = devices.contains { $0.state == "unauthorized" } ? "기기 화면에서 「USB 디버깅 허용」을 눌러 주세요."
+                    : "연결할 기기를 찾지 못했습니다. 케이블이 꽂혀 있는지, 기기의 USB 디버깅이 켜져 있는지, 가상 컴퓨터(Parallels 등)가 기기를 쓰고 있지 않은지 확인해 주세요."
+            }
+            return phone
+        }
+        if let found { connect(found) }
     }
 
     private func connect(_ serial: String) {
         let free = lock.sync { () -> Bool in
             guard session == nil, !connecting else { return false }
-            (connecting, ejected, problem, held) = (true, false, nil, nil)
+            (connecting, ejected, problem) = (true, false, nil)
+            held.remove(serial)
             return true
         }
         guard free else { return }
@@ -300,7 +310,7 @@ final class Hub {
                 try open(adb, root: config.testFolder.map { try openTestFolder($0, adb) } ?? Access.storage)
             } catch {
                 log("연결하지 못함: \(error)")
-                lock.sync { problem = "\(error)"; held = serial; connecting = false }
+                lock.sync { problem = plain(error); held.insert(serial); connecting = false }
             }
             review()
         }
@@ -328,6 +338,7 @@ final class Hub {
                 ?? "맥의 저장 공간이 모자라 볼륨에 다 넣지 못했습니다. 기기로 보내기 전에 맥에 잠시 보관할 자리가 필요합니다. 맥의 공간을 비운 뒤 다시 넣어 주세요."
             DispatchQueue.global().async { [self] in lock.sync { problem = text } }
         }
+        session.onOutside = { [self] in lock.sync { ejecting = true } }
         session.onTrash = { [self] count in
             if count > 0 { note("나", "\(count)개 삭제, 보관함에 넣음") }
             refreshTrash()
@@ -352,7 +363,7 @@ final class Hub {
             shared.values.forEach { $0.socket.abort() } // 볼륨이 빠졌는데 명령이나 「폴더 넣기」만 계속 보내지 않게 한다.
             (ejecting, trash) = (false, [])
             ejected = end == .ejected
-            if end != .disconnected { held = session.adb.serial } // 케이블을 뽑은 것이면 다시 꽂을 때 바로 연결한다.
+            if end != .disconnected { held.insert(session.adb.serial) } // 케이블을 뽑은 것이면 다시 꽂을 때 바로 연결한다.
             unsent = Unsent.files(session.adb.serial).count
             problem = switch end {
             case .ejected: nil
@@ -361,9 +372,22 @@ final class Hub {
             }
             if Mounter.isMounted() || session.kept.stuck > 0 { problem = message }
         }
+        if message.contains(Session.stillMounted) { forgetWhenUnmounted(message) }
         note("기기", end == .ejected ? "꺼냄" : end == .frozen ? "응답이 없어 꺼냄" : "연결 끊김")
         onEnd(end)
         review()
+    }
+
+    /// 강제로 꺼낸 볼륨은 조금 늦게 사라지기도 한다. 사라졌는데 「꺼내지 못했습니다」가 화면에 남지 않게 한다.
+    private func forgetWhenUnmounted(_ message: String) {
+        Thread.detachNewThread { [self] in
+            while Mounter.isMounted() { sleep(1) }
+            lock.sync {
+                guard problem == message else { return }
+                let rest = message.replacingOccurrences(of: Session.stillMounted, with: Session.unmounted)
+                problem = rest.contains(Staging.folder.path) ? rest : nil
+            }
+        }
     }
 
     /// 꺼냈거나 꺼낼 것이 없으면 true. `hafs start`는 뒷정리와 함께 끝나므로 결과는 그 전에 `answer`로 알린다.
@@ -430,17 +454,18 @@ final class Hub {
                         }
                     }
                     try FileManager.default.trashItem(at: file, resultingItemURL: nil)
+                    Unsent.dropEmptyFolders(above: file)
                     sent += 1
                     lock.sync { (resending[index].state, resending[index].done) = (.done, resending[index].size); unsent -= 1 }
                 } catch {
                     failure = error
-                    lock.sync { (resending[index].state, resending[index].note) = (.fail, "\(error)") }
+                    lock.sync { (resending[index].state, resending[index].note) = (.fail, plain(error)) }
                 }
             }
             lock.sync {
                 resending = []
                 unsent = Unsent.files(session.adb.serial).count
-                if let failure, mayContinue() { problem = "\(unsent)개를 보내지 못했습니다. \(failure)" }
+                if let failure, mayContinue() { problem = "\(unsent)개를 보내지 못했습니다. \(plain(failure))" }
             }
             if sent > 0 { note("나", "\(sent)개 이어서 보내기 완료") }
             session.store.reload()
@@ -471,7 +496,7 @@ final class Hub {
                 let skipped = copied.skipped_count == 0 ? "뺀 항목은 없습니다." : "숨은 항목이나 바로 가기 \(copied.skipped_count)개는 뺐습니다(\(names)\(copied.skipped_count > 3 ? " 등" : ""))."
                 result = FolderResult(title: "「\(name)」 폴더를 넣었습니다", text: "파일 \(copied.files)개를 「\(place)」에 저장했습니다. \(skipped) 맥의 원본은 그대로 있습니다.", failed: false)
             } catch {
-                let reason = ((error as? Failure)?.description ?? error.localizedDescription).trimmingCharacters(in: ["."])
+                let reason = plain(error).trimmingCharacters(in: ["."])
                 result = FolderResult(title: "「\(name)」 폴더를 다 넣지 못했습니다", text: "\(reason). 맥의 원본은 그대로 있습니다. 먼저 저장된 파일은 기기에 남으며, 다시 넣으면 같은 이름을 덮어쓸지 묻습니다.", failed: true)
             }
             lock.sync { (folder, pushingFolder) = (result, false) }
@@ -489,7 +514,7 @@ final class Hub {
     private func changeTrash(_ body: @escaping (Trash) throws -> String) {
         guard let session = current else { return }
         DispatchQueue.global().async { [self] in
-            do { note("나", try body(session.store.trash)) } catch { lock.sync { problem = "\(error)" } }
+            do { note("나", try body(session.store.trash)) } catch { lock.sync { problem = plain(error) } }
             session.store.reload()
             refreshTrash()
         }
@@ -656,7 +681,7 @@ func withRemote<T: Encodable>(_ who: String, _ title: String, _ options: Options
         try? app.send(Message(command: "end", changed: changes, skipped: skipped > 0 ? skipped : nil))
         return result
     } catch {
-        try? app.send(Message(command: "end", changed: changes, error: "\(error)"))
+        try? app.send(Message(command: "end", changed: changes, error: plain(error)))
         throw error
     }
 }

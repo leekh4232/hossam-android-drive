@@ -24,6 +24,10 @@ final class Session {
     private var lastAnswer = Date()
     private var unplugged = false
     var onEnd: (End, String) -> Void = { _, _ in }
+    /// Finder 등 밖에서 볼륨을 꺼내 남은 전송을 마치기 시작할 때 부른다.
+    var onOutside: () -> Void = {}
+    static let unmounted = "볼륨을 꺼냈습니다."
+    static let stillMounted = "볼륨을 꺼내지 못했습니다. hafs stop --force를 다시 실행하세요."
     /// 보관함에 넣은 수. 지우기가 잠잠해진 뒤 부른다.
     var onTrash: (Int) -> Void = { _ in }
 
@@ -68,6 +72,7 @@ final class Session {
             if mount && !outside && !Mounter.isMounted(server.source) {
                 outside = true
                 log("볼륨이 밖에서 꺼졌습니다.")
+                onOutside()
                 Thread.detachNewThread { self.finish(.ejected, self.stop(force: false)) }
             }
         }
@@ -124,7 +129,7 @@ final class Session {
             while !store.drain(clean: clean) { usleep(200_000) }
             let older = Unsent.files(adb.serial).count, olderDoubtful = Unsent.doubtful
             kept = store.rescueAll()
-            var lines = [Mounter.isMounted(server.source) ? "볼륨을 꺼내지 못했습니다. hafs stop --force를 다시 실행하세요." : "볼륨을 꺼냈습니다."]
+            var lines = [Mounter.isMounted(server.source) ? Self.stillMounted : Self.unmounted]
             lines += kept.lines
             if older > 0 { lines.append("전에 보내지 못한 파일 \(older)개도 맥에 남아 있습니다: \(Unsent.folder.path)") }
             if olderDoubtful > 0 { lines.append("전에 따로 남긴, 다 복사되지 않았을 수 있는 파일 \(olderDoubtful)개도 맥에 있습니다: \(Unsent.folder.path)") }
@@ -216,6 +221,16 @@ enum Unsent {
     /// 기기와 관계없이 이어서 보낼 수 있는 파일의 수
     static var all: Int { files { !$0.hasSuffix(doubtfulMark) }.count }
     static var doubtful: Int { files { $0.hasSuffix(doubtfulMark) }.count }
+
+    /// 이어서 보낸 뒤 비게 된 폴더를 치운다. Finder가 만든 .DS_Store만 남은 폴더도 빈 것으로 본다.
+    static func dropEmptyFolders(above file: URL) {
+        var parent = file.deletingLastPathComponent()
+        while parent.path.hasPrefix(folder.path + "/"), let names = try? FileManager.default.contentsOfDirectory(atPath: parent.path), names.allSatisfy(Store.isJunk) {
+            names.forEach { unlink(parent.appendingPathComponent($0).path) }
+            guard rmdir(parent.path) == 0 else { return }
+            parent.deleteLastPathComponent()
+        }
+    }
 
     private static func files(_ wanted: (String) -> Bool) -> [(file: URL, relative: String)] {
         let names = ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).filter(wanted).sorted()

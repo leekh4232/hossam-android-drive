@@ -112,12 +112,12 @@ final class AppModel: ObservableObject {
     func showStaging() { NSWorkspace.shared.open(Staging.folder) }
 
     var opensAtLogin: Bool {
-        get { LoginItem.isOn }
+        get { LoginItem.isRequested }
         set {
             do {
                 try LoginItem.set(newValue)
                 loginError = nil
-            } catch { loginError = "바꾸지 못했습니다: \(error.localizedDescription)" }
+            } catch { loginError = LoginItem.needsApproval ? nil : "바꾸지 못했습니다: \(error.localizedDescription)" }
             objectWillChange.send()
         }
     }
@@ -132,10 +132,13 @@ final class AppModel: ObservableObject {
 
 /// 로그인할 때 열기. 설정 화면과 `hafs login`이 함께 쓴다.
 enum LoginItem {
-    static var isOn: Bool { SMAppService.mainApp.status == .enabled }
+    /// 켜 달라고 했는지. macOS의 허용을 기다리는 동안에도 끌 수 있어야 한다.
+    static var isRequested: Bool { [.enabled, .requiresApproval].contains(SMAppService.mainApp.status) }
+    static var needsApproval: Bool { SMAppService.mainApp.status == .requiresApproval }
+    static let approval = "시스템 설정의 「일반 > 로그인 항목 및 확장 프로그램」에서 \(appName)을 허용해야 켜집니다."
 
     static func set(_ on: Bool) throws {
-        if on == isOn { return }
+        if on == isRequested { return }
         try on ? SMAppService.mainApp.register() : SMAppService.mainApp.unregister()
     }
 
@@ -145,7 +148,7 @@ enum LoginItem {
         if arguments[0] != "status" { try set(arguments[0] == "on") }
         switch SMAppService.mainApp.status {
         case .enabled: print("로그인할 때 열기: 켬")
-        case .requiresApproval: throw Failure("시스템 설정의 「일반 > 로그인 항목 및 확장 프로그램」에서 \(appName)을 허용해야 켜집니다.")
+        case .requiresApproval: throw Failure(approval)
         default: print("로그인할 때 열기: 끔")
         }
     }
@@ -279,7 +282,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if now.folder?.failed == true { items.append(item("폴더를 다 넣지 못함", nil)) }
         items += [
             .separator(),
-            item("Finder에서 열기", #selector(openFinder), enabled: now.isOpen),
+            item("Finder에서 열기", #selector(openFinder), enabled: now.isOpen && now.phase != .ejecting),
             item("꺼내기", #selector(eject), enabled: now.isOpen && now.phase != .ejecting),
             .separator(),
             item("창 열기", #selector(showWindow)),
