@@ -107,72 +107,149 @@ final class Socket {
     }
 }
 
-/// 맥의 임시 보관 파일. 아무도 쓰지 않으면 스스로 지워진다.
+/// 파일마다 열어 두지 않지만, 소켓과 하위 프로세스가 한꺼번에 많아도 기본 한도(256)에 닿지 않게 한다.
+func raiseFileLimit() {
+    var limit = rlimit()
+    guard getrlimit(RLIMIT_NOFILE, &limit) == 0 else { return }
+    limit.rlim_cur = max(limit.rlim_cur, min(limit.rlim_max, 8192))
+    setrlimit(RLIMIT_NOFILE, &limit)
+}
+
+/// 맥의 임시 보관 파일. 파일이 수천 개일 수 있으므로 읽고 쓸 때만 연다.
+/// 기기에 아직 없는 내용이면 원래 자리를 파일에 적는다(`label`). 적혀 있는 동안에는 연결이 어떻게 끝나도 지우지 않는다.
 final class LocalFile {
-    let fd: Int32
-    private(set) var url: URL
-    private var keep = false
-    var isKept: Bool { keep }
+    /// 파일의 확장 속성에 적는 원래 자리. 앱이 갑자기 끝나도 다음에 켤 때 알아본다.
+    struct Origin: Codable {
+        let serial, path: String // path는 연결한 폴더부터의 경로
+        let whole: Bool          // 맥이 끝까지 다 쓴 내용인지
+    }
+    private static let attribute = "io.github.leekh4232.hafs.origin"
+    /// 0.1.4까지는 앞부분 없이 난수만 썼고 원래 자리도 적지 않았다. 그런 파일은 지워도 되는지 알 수 없다.
+    private static let prefix = "tmp-"
 
-    init(in directory: URL, prefix: String = "") throws {
-        url = directory.appendingPathComponent(prefix + randomHex(12))
-        fd = open(url.path, O_RDWR | O_CREAT | O_EXCL, 0o600)
+    private let lock = NSLock()
+    private let reserve: UInt64
+    private var path: String
+    private var length: UInt64 = 0
+    private var labelled = false, keep = false
+    var isKept: Bool { lock.sync { keep } }
+    var isLabelled: Bool { lock.sync { labelled } }
+    var size: UInt64 { lock.sync { length } }
+
+    /// `reserve`는 이 파일을 쓰고도 맥에 남겨 둘 공간
+    init(in directory: URL, prefix: String = LocalFile.prefix, reserve: UInt64 = 0) throws {
+        path = directory.appendingPathComponent(prefix + randomHex(12)).path
+        self.reserve = reserve
+        let fd = open(path, O_RDWR | O_CREAT | O_EXCL, 0o600)
         guard fd >= 0 else { throw Failure("임시 파일을 만들지 못함: \(String(cString: strerror(errno)))") }
-    }
-
-    deinit {
         close(fd)
-        if !keep { unlink(url.path) }
     }
 
-    var size: UInt64 {
-        var info = stat()
-        return fstat(fd, &info) == 0 ? UInt64(info.st_size) : 0
+    deinit { if !keep && !labelled { unlink(path) } }
+
+    private func opened<T>(_ flags: Int32, _ body: (Int32) throws -> T) throws -> T {
+        let fd = open(lock.sync { path }, flags)
+        guard fd >= 0 else { hafs.log("임시 파일을 열지 못함: \(String(cString: strerror(errno)))"); throw NFSStatus.io }
+        defer { close(fd) }
+        return try body(fd)
+    }
+
+    private static func lastError() -> NFSStatus { errno == ENOSPC ? .nospc : .io }
+
+    private func checkRoom(_ fd: Int32, for count: UInt64) throws {
+        var info = statfs()
+        guard reserve > 0, fstatfs(fd, &info) == 0 else { return }
+        guard UInt64(info.f_bavail) * UInt64(info.f_bsize) >= reserve + count else { throw NFSStatus.nospc }
     }
 
     func read(offset: UInt64, count: Int) throws -> Data {
         var data = Data(count: count)
-        let n = data.withUnsafeMutableBytes { pread(fd, $0.baseAddress, count, off_t(offset)) }
+        let n = try opened(O_RDONLY) { fd in data.withUnsafeMutableBytes { pread(fd, $0.baseAddress, count, off_t(offset)) } }
         guard n >= 0 else { throw NFSStatus.io }
         return data.prefix(n)
     }
 
     func write(_ data: Data, offset: UInt64) throws {
-        var done = 0
-        try data.withUnsafeBytes { buffer in
-            while done < data.count {
-                let n = pwrite(fd, buffer.baseAddress! + done, data.count - done, off_t(offset) + off_t(done))
-                guard n > 0 else { throw errno == ENOSPC ? NFSStatus.nospc : NFSStatus.io }
-                done += n
+        try opened(O_WRONLY) { fd in
+            try checkRoom(fd, for: UInt64(data.count))
+            var done = 0
+            try data.withUnsafeBytes { buffer in
+                while done < data.count {
+                    let n = pwrite(fd, buffer.baseAddress! + done, data.count - done, off_t(offset) + off_t(done))
+                    guard n > 0 else { throw Self.lastError() }
+                    done += n
+                }
             }
         }
+        lock.sync { length = max(length, offset + UInt64(data.count)) }
     }
 
     func truncate(_ size: UInt64) throws {
-        guard ftruncate(fd, off_t(size)) == 0 else { throw errno == ENOSPC ? NFSStatus.nospc : NFSStatus.io }
+        try opened(O_WRONLY) { guard ftruncate($0, off_t(size)) == 0 else { throw Self.lastError() } }
+        lock.sync { length = size }
     }
 
     func copyContents(from other: LocalFile) throws {
-        guard fcopyfile(other.fd, fd, nil, copyfile_flags_t(COPYFILE_DATA)) == 0 else { throw NFSStatus.nospc }
+        try opened(O_WRONLY) { fd in
+            try checkRoom(fd, for: other.size)
+            try other.opened(O_RDONLY) { guard fcopyfile($0, fd, nil, copyfile_flags_t(COPYFILE_DATA)) == 0 else { throw Self.lastError() } }
+        }
+        lock.sync { length = other.size }
+    }
+
+    func label(_ origin: Origin) throws {
+        let data = origin.json
+        try lock.sync {
+            guard data.withUnsafeBytes({ setxattr(path, Self.attribute, $0.baseAddress, data.count, 0, 0) }) == 0 else { throw Self.lastError() }
+            labelled = true
+        }
+    }
+
+    /// 기기에 저장된 것을 확인했거나 사용자가 지운 내용이라, 이제 지워도 된다.
+    func release() {
+        lock.sync {
+            guard labelled else { return }
+            removexattr(path, Self.attribute, 0)
+            labelled = false
+        }
+    }
+
+    /// 적어 둔 것이 없으면 nil
+    static func origin(of file: URL) -> Origin? {
+        var data = Data(count: 8192)
+        let count = data.withUnsafeMutableBytes { getxattr(file.path, attribute, $0.baseAddress, $0.count, 0, 0) }
+        return count < 0 ? nil : try? JSONDecoder.standard.decode(Origin.self, from: data.prefix(count))
+    }
+
+    /// 기기에 있는 내용의 사본이거나 이미 보낸 것인지. 조금이라도 알 수 없으면 아니라고 답한다.
+    static func isDisposable(_ file: URL) -> Bool {
+        file.lastPathComponent.hasPrefix(prefix) && getxattr(file.path, attribute, nil, 0, 0, 0) < 0 && errno == ENOATTR
     }
 
     /// 다 받은 파일에 원래 이름을 붙인다. 그 사이 생긴 같은 이름은 overwrite가 아니면 덮어쓰지 않는다.
     func moveOut(to target: URL, mtime: Date, overwrite: Bool) throws {
-        fchmod(fd, 0o644)
-        try FileManager.default.setAttributes([.modificationDate: mtime], ofItemAtPath: url.path)
-        guard renamex_np(url.path, target.path, overwrite ? 0 : UInt32(RENAME_EXCL)) == 0 else {
-            throw Failure("맥에 저장하지 못함: \(target.path): \(String(cString: strerror(errno)))")
+        try lock.sync {
+            chmod(path, 0o644)
+            try FileManager.default.setAttributes([.modificationDate: mtime], ofItemAtPath: path)
+            guard renamex_np(path, target.path, overwrite ? 0 : UInt32(RENAME_EXCL)) == 0 else {
+                throw Failure("맥에 저장하지 못함: \(target.path): \(String(cString: strerror(errno)))")
+            }
+            (path, keep) = (target.path, true)
         }
-        url = target
-        keep = true
     }
 
     /// 기기에 보내지 못한 파일을 사용자가 찾을 수 있는 자리로 옮긴다.
     func moveOut(to target: URL) throws {
+        try lock.sync {
+            try Self.moveOut(URL(fileURLWithPath: path), to: target)
+            (path, keep) = (target.path, true)
+        }
+    }
+
+    static func moveOut(_ file: URL, to target: URL) throws {
         try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try FileManager.default.moveItem(at: url, to: target)
-        url = target
-        keep = true
+        try FileManager.default.moveItem(at: file, to: target)
+        removexattr(target.path, attribute, 0)
     }
 }
 

@@ -172,8 +172,8 @@ struct Remote {
         let batch = result.files > 0 ? Transfer.Batch(left: result.files - result.saved.count - 1, finished: result.saved.count, done: result.bytes, size: result.size) : nil
         parts?.add(part)
         do {
-            try adb.send(size: size, to: part, mtime: UInt32(clamping: info.st_mtimespec.tv_sec), read: { _, count in try file.read(upToCount: count) ?? Data() }, progress: reporter(path, size, batch))
-            guard try adb.stat(part)?.size == size else { throw Failure("기기에 도착한 크기가 다릅니다: \(path)") }
+            let digest = try adb.send(size: size, to: part, mtime: UInt32(clamping: info.st_mtimespec.tv_sec), read: { _, count in try file.read(upToCount: count) ?? Data() }, progress: reporter(path, size, batch))
+            try adb.verify(part, size: size, digest: digest)
             try adb.move(part, to: path, replacing: overwrite)
             parts?.remove(part)
         } catch {

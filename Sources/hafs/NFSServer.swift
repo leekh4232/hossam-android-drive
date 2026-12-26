@@ -77,7 +77,12 @@ final class NFSServer {
         Thread.detachNewThread { [self] in
             while true {
                 let fd = accept(listener, nil, nil)
-                if fd < 0 { if errno == EINTR || errno == ECONNABORTED { continue } else { return } }
+                if fd < 0 {
+                    // 파일 한도나 메모리가 잠시 모자란 것으로 끝내면 볼륨이 다시 붙지 못한다. 서버를 끄면 EBADF나 EINVAL이 온다.
+                    guard [EINTR, ECONNABORTED, EMFILE, ENFILE, ENOBUFS, ENOMEM].contains(errno) else { return }
+                    usleep(100_000)
+                    continue
+                }
                 Thread.detachNewThread { self.serve(Socket(fd: fd)) }
             }
         }
@@ -298,7 +303,7 @@ final class NFSServer {
         case 16, 17: // READDIR, READDIRPLUS
             try list(node, plus: procedure == 17, &input, &out)
         case 18: // FSSTAT
-            let space = try store.freeSpace()
+            let space = try store.roomForNew()
             present(node, &out)
             [space.total, space.available, space.available, 1 << 32, 1 << 31, 1 << 31].forEach { out.u64($0) }
             out.u32(0)

@@ -109,6 +109,7 @@ final class AppModel: ObservableObject {
 
     func openFinder() { DispatchQueue.global().async { Mounter.openInFinder() } }
     func showUnsent() { NSWorkspace.shared.open(Unsent.folder) }
+    func showStaging() { NSWorkspace.shared.open(Staging.folder) }
 
     var opensAtLogin: Bool {
         get { LoginItem.isOn }
@@ -274,6 +275,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         var items = now.isOpen ? [item(now.name, nil)] : []
         items.append(item(now.caption, nil))
         if now.unsent > 0 { items.append(item("보내지 못한 파일 \(now.unsent)개", nil)) }
+        if now.toCheck > 0 { items.append(item("확인할 파일 \(now.toCheck)개", nil)) }
         if now.folder?.failed == true { items.append(item("폴더를 다 넣지 못함", nil)) }
         items += [
             .separator(),
@@ -341,11 +343,14 @@ func startApp(_ arguments: [String]) throws {
         alert.runModal()
         exit(1)
     }
+    raiseFileLimit()
+    hub.recover()
     chdir("/")
     delegate = AppDelegate(hub: hub, tab: options["--tab"].flatMap(AppModel.Tab.init) ?? .device)
     app.delegate = delegate
     onQuitSignal {
-        hub.eject(force: false)
+        // 볼륨을 쓰는 프로그램이 있어도 앱은 끝난다. 보내지 못한 파일을 먼저 맥에 남긴다.
+        if !hub.eject(force: false) { hub.eject(force: true) }
         unlink(Control.path.path)
         exit(0)
     }

@@ -137,6 +137,7 @@ func start(_ arguments: [String]) throws -> Never {
     guard getuid() != 0 else { throw Failure("sudo 없이 실행하세요.") }
     let hub = Hub(Hub.Config(adbPath: options["--adb"], serial: options["--serial"], hidden: options.has("--hidden"), mount: !options.has("--no-mount")))
     try Control.serve(hub.serve)
+    raiseFileLimit()
     let (adb, root) = try connect(options)
     chdir("/")
     hub.onEnd = { _ in
@@ -160,7 +161,7 @@ func stop(force: Bool) throws {
         if String(cString: name) == "hafs" { kill(pid, SIGKILL) }
     }
     guard removed else { throw Failure("강제로 꺼내지 못했습니다. 맥을 다시 시작하면 사라집니다.") }
-    print("강제로 꺼냈습니다. 보내지 못한 파일이 있었다면 임시 파일이 여기 남아 있습니다: \(Session.staging.path)")
+    print("강제로 꺼냈습니다. 보내지 못한 파일이 있었다면 다음에 앱을 켤 때 여기로 옮깁니다: \(Unsent.folder.path)")
 }
 
 do {

@@ -2,7 +2,7 @@ import Foundation
 
 /// 이름과 판 번호는 여기서만 고친다. build.sh도 이 두 줄을 읽는다.
 let appName = "Hossam Android Drive"
-let appVersion = "0.1.4"
+let appVersion = "0.1.5"
 
 struct Settings: Codable, Equatable {
     var autoConnect = true
@@ -82,6 +82,8 @@ struct Snapshot: Codable, Equatable {
     var total: UInt64?, available: UInt64?
     var progress = Progress()
     var unsent = 0        // 보내지 못해 맥에 남긴 파일. 이어서 보내는 동안에는 하나씩 줄어든다.
+    var doubtful: Int?    // 복사가 끝나기 전이었을 수 있어 이어서 보내지 않는 파일
+    var stuck: Int?       // 임시 폴더에 남아 있는 파일. 옮기지 못했거나 0.1.4까지의 앱이 남긴 것
     var resending = false // 맥에 남긴 파일을 이어서 보내는 중. 남은 파일은 progress에도 들어 있다.
     var refused: String?  // 숨은 이름이라 넣지 않은 항목
     var folder: FolderResult?
@@ -93,6 +95,7 @@ struct Snapshot: Codable, Equatable {
     var isOpen: Bool { phase == .connected || phase == .stalled || phase == .ejecting }
     var isBusy: Bool { progress.waiting > progress.failed }
     var name: String { device ?? "기기" }
+    var toCheck: Int { (doubtful ?? 0) + (stuck ?? 0) }
 
     /// 창과 메뉴 막대에 보일 한 줄
     var caption: String {
@@ -114,13 +117,14 @@ struct Snapshot: Codable, Equatable {
         if !isOpen { lines.append(phase == .unauthorized || phase == .connecting ? caption : "연결된 기기가 없습니다.") } else {
             if phase == .stalled { lines.append("\(caption).") }
             lines.append(progress.waiting > 0 ? "\(name)에 아직 저장되지 않은 파일 \(progress.waiting)개. 케이블을 뽑지 마세요."
-                : unsent > 0 ? "지금 보내는 파일은 없지만 모두 저장된 것은 아닙니다."
+                : unsent + toCheck > 0 ? "지금 보내는 파일은 없지만 모두 저장된 것은 아닙니다."
                 : "모두 \(name)에 저장됨. 케이블을 뽑기 전에 hafs stop으로 꺼내세요.")
         }
         if resending { lines.append("맥에 남아 있던 파일을 이어서 보내는 중: 남은 파일 \(unsent)개") } else if unsent > 0 {
             lines.append("보내지 못해 맥에 남은 파일 \(unsent)개: \(Unsent.folder.path)")
             lines.append((isOpen ? "" : "기기를 다시 연결한 뒤 ") + "hafs resend나 앱의 「이어서 보내기」로 다시 보낼 수 있습니다.")
         }
+        lines += checkLines
         if progress.finished > 0 { lines.append("이번 전송에서 저장한 파일: \(progress.finished)개") }
         if let folder { lines.append("\(folder.title). \(folder.text)") }
         if let problem { lines.append("확인 필요: \(problem)") }
@@ -128,6 +132,16 @@ struct Snapshot: Codable, Equatable {
         lines += left.map { "  \($0.name)  " + ($0.state == .run ? "\(sizeText($0.done)) / \(sizeText($0.size))" : $0.state == .fail ? "실패: \($0.note ?? "")" : "기다리는 중") }
         if progress.waiting > left.count { lines.append("  그 밖에 \(progress.waiting - left.count)개") }
         return lines.joined(separator: "\n")
+    }
+}
+
+extension Snapshot {
+    /// 사용자가 직접 확인해야 하는 파일. 앱의 알림과 `hafs status`가 같은 말을 쓴다.
+    var checkLines: [String] {
+        var lines: [String] = []
+        if let doubtful, doubtful > 0 { lines.append("복사가 끝나기 전이었을 수 있어 이어서 보내지 않는 파일 \(doubtful)개: \(Unsent.folder.path)") }
+        if let stuck, stuck > 0 { lines.append("원래 자리를 모르거나 옮기지 못한 임시 파일 \(stuck)개: \(Staging.folder.path)") }
+        return lines
     }
 }
 
@@ -154,6 +168,8 @@ final class Hub {
     private var problem: String?
     private var noServer = false // problem이 adb 서버에 닿지 못한 까닭인지
     private var unsent = 0
+    private var recovered: String? // 지난번에 정상으로 끝나지 않아 켤 때 옮긴 파일의 안내. 연결해도 지우지 않고, 닫을 때까지 보인다.
+    private var checked: (at: Date, doubtful: Int, stuck: Int) = (.distantPast, 0, 0)
     private var resending: [Transfer] = []
     private var stopResending = false
     private var refused: String?
@@ -172,6 +188,18 @@ final class Hub {
     init(_ config: Config) {
         self.config = config
         activity = (try? JSONDecoder.standard.decode([Activity].self, from: Data(contentsOf: Self.activityFile))) ?? []
+        if settings.isDamaged { note("앱", "설정 파일을 읽지 못해 AI 제어를 끔") }
+    }
+
+    /// 지난번에 정상으로 끝나지 않아 임시 폴더에 남은 파일을 `unsent`로 옮긴다. 다른 앱이 켜져 있지 않은 것을 확인한 뒤에 부른다.
+    func recover() {
+        let kept = Staging.recover()
+        lock.sync {
+            unsent = Unsent.all
+            guard kept.whole + kept.doubtful > 0 else { return }
+            recovered = "지난번에 정상으로 끝나지 않아 맥에 남은 파일을 옮겼습니다. " + kept.lines.joined(separator: "\n")
+        }
+        if kept.whole + kept.doubtful > 0 { note("앱", "지난번에 남은 파일 \(kept.whole + kept.doubtful)개를 unsent 폴더로 옮김") }
     }
 
     func update(_ body: (inout Settings) -> Void) {
@@ -187,7 +215,7 @@ final class Hub {
         }
     }
 
-    func clearProblem() { lock.sync { problem = nil } }
+    func clearProblem() { lock.sync { (problem, recovered) = (nil, nil) } }
     func clearFolder() { lock.sync { folder = nil } }
     func clearRefused() { lock.sync { refused = nil } }
 
@@ -264,10 +292,22 @@ final class Hub {
         let names = ((try? adb.shell("settings get global device_name; getprop ro.product.model")) ?? "").split(separator: "\n").map(String.init).filter { $0 != "null" }
         let name = names.first
         try Mounter.prepare()
+        recover()
         let session = try Session(adb: adb, root: root, title: names.first { $0.allSatisfy(\.isASCII) } ?? "Phone")
         // 화면은 hub 다음에 store를 잠근다. store를 쥔 채 불린 여기서 바로 hub를 잠그면 서로 기다리게 된다.
         session.store.onSaved = { [self] count in DispatchQueue.global().async { self.note("나", "\(count)개 넣기 완료") } }
         session.store.onRefused = { [self] in refuse($0) }
+        session.store.onKept = { [self] kept in
+            DispatchQueue.global().async { [self] in
+                lock.sync {
+                    unsent = Unsent.files(adb.serial).count
+                    problem = "기기에 같은 이름의 다른 항목이 생겨 보내지 못했습니다. " + kept.lines.joined(separator: "\n")
+                }
+            }
+        }
+        session.store.onMacFull = { [self] in
+            DispatchQueue.global().async { [self] in lock.sync { problem = "맥의 저장 공간이 모자라 볼륨에 다 넣지 못했습니다. 기기로 보내기 전에 맥에 잠시 보관할 자리가 필요합니다. 맥의 공간을 비운 뒤 다시 넣어 주세요." } }
+        }
         session.onTrash = { [self] count in
             if count > 0 { note("나", "\(count)개 삭제, 보관함에 넣음") }
             refreshTrash()
@@ -299,7 +339,7 @@ final class Hub {
             case .disconnected: unsent > 0 ? "전송 중에 연결이 끊겼습니다." : nil
             case .frozen: "기기가 응답하지 않아 볼륨을 꺼냈습니다. 케이블을 다시 꽂아 주세요."
             }
-            if Mounter.isMounted() { problem = message }
+            if Mounter.isMounted() || session.kept.stuck > 0 { problem = message }
         }
         note("기기", end == .ejected ? "꺼냄" : end == .frozen ? "응답이 없어 꺼냄" : "연결 끊김")
         onEnd(end)
@@ -330,16 +370,18 @@ final class Hub {
 
     func retryFailed() { current?.store.retryFailed() }
 
-    func cancelTransfers() {
+    /// 한 일을 알리는 글을 준다.
+    @discardableResult
+    func cancelTransfers() -> String {
         lock.sync {
             shared.values.filter { $0.transfer != nil }.forEach { $0.socket.abort() }
             stopResending = true
         }
-        guard let session = current else { return }
-        let folder = Unsent.newFolder(session.adb.serial)
-        let count = session.store.cancel(movingTo: folder)
-        if count > 0 { note("나", "전송 취소. \(count)개를 맥에 남김") }
+        guard let session = current else { return "연결된 기기가 없습니다." }
+        let kept = session.store.cancel()
+        if !kept.isEmpty { note("나", "전송 취소. \(kept.whole + kept.doubtful)개를 맥에 남김" + (kept.stuck > 0 ? ", \(kept.stuck)개는 옮기지 못함" : "")) }
         lock.sync { unsent = Unsent.files(session.adb.serial).count }
+        return (["전송을 취소했습니다."] + kept.lines).joined(separator: "\n")
     }
 
     /// 보내지 못해 맥에 남긴 파일을 원래 자리로 다시 보낸다.
@@ -484,8 +526,8 @@ final class Hub {
             let now = snapshot()
             reply { $0.text = now.resending ? "맥에 남은 파일 \(now.unsent)개를 이어서 보냅니다. 진행은 hafs status로 볼 수 있습니다." : "다시 보낼 파일이 없습니다." }
         case "cancel":
-            cancelTransfers()
-            reply { $0.text = "전송을 취소했습니다. 보내지 못한 파일은 맥에 남겼습니다: \(Unsent.folder.path)" }
+            let text = cancelTransfers()
+            reply { $0.text = text }
         case "begin": share(message, socket, reply)
         default: reply { $0.error = "모르는 명령입니다. 앱과 hafs의 판이 다를 수 있습니다."; $0.code = 2 }
         }
@@ -529,7 +571,8 @@ final class Hub {
 
     func snapshot() -> Snapshot {
         lock.sync {
-            var now = Snapshot(problem: problem, unsent: unsent, resending: !resending.isEmpty, refused: refused, folder: folder, trash: trash, approvals: approvals.map(\.approval), activity: activity, settings: settings)
+            if checked.at.timeIntervalSinceNow < -5 { checked = (Date(), Unsent.doubtful, Staging.count(except: session?.store.session)) } // 사용자가 Finder에서 정리하면 알림도 사라진다.
+            var now = Snapshot(problem: problem ?? recovered, unsent: unsent, doubtful: checked.doubtful, stuck: checked.stuck, resending: !resending.isEmpty, refused: refused, folder: folder, trash: trash, approvals: approvals.map(\.approval), activity: activity, settings: settings)
             if let session {
                 now.phase = ejecting ? .ejecting : session.isStalled ? .stalled : .connected
                 (now.serial, now.device, now.root) = (session.adb.serial, deviceName, session.root)

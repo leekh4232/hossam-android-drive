@@ -53,7 +53,7 @@ enum Control {
         Thread.detachNewThread {
             while true {
                 let fd = accept(listener, nil, nil)
-                guard fd >= 0 else { continue }
+                guard fd >= 0 else { usleep(100_000); continue } // 파일 한도에 닿아 있는 동안 쉬지 않고 돌지 않는다.
                 Thread.detachNewThread { answer(Socket(fd: fd)) }
             }
         }

@@ -6,7 +6,6 @@ final class Session {
 
     static let support = Mounter.home.appendingPathComponent("Library/Application Support/hafs")
     static let pidFile = support.appendingPathComponent("pid")
-    static let staging = support.appendingPathComponent("staging")
     private static let frozenLimit: TimeInterval = 60
 
     let adb: Adb
@@ -19,6 +18,8 @@ final class Session {
     private let ending = NSLock()
     private var ended: (done: Bool, message: String)?
     private var left = false
+    private var mounts = false
+    private(set) var kept = Kept() // `stop`이 끝난 뒤의 값
     private let lock = NSLock()
     private var lastAnswer = Date()
     private var unplugged = false
@@ -29,19 +30,19 @@ final class Session {
     init(adb: Adb, root: String, title: String) throws {
         self.adb = adb; self.root = root
         let manager = FileManager.default
-        try manager.createDirectory(at: Self.staging, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        if try !manager.contentsOfDirectory(atPath: Self.staging.path).isEmpty {
-            log("지난번에 정상으로 끝나지 않아 임시 파일이 남아 있습니다. 지우지 않았습니다: \(Self.staging.path)")
-        }
-        folder = Self.staging.appendingPathComponent(randomHex(8))
+        try manager.createDirectory(at: Staging.folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        folder = Staging.folder.appendingPathComponent(randomHex(8))
         try manager.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        let parts = PartList(url: Self.support.appendingPathComponent("parts-\(adb.serial.filter { $0.isLetter || $0.isNumber }).json"))
+        func list(_ name: String) -> URL { Self.support.appendingPathComponent("\(name)-\(adb.serial.filter { $0.isLetter || $0.isNumber }).json") }
+        let parts = PartList(url: list("parts")), openDeleted = OpenDeleted(url: list("deleted"))
         parts.clean(adb: adb, root: root)
-        store = Store(adb: adb, root: root, session: folder, parts: parts)
+        store = Store(adb: adb, root: root, session: folder, parts: parts, openDeleted: openDeleted)
+        openDeleted.clean(adb: adb, root: root, trash: store.trash)
         server = try NFSServer(store: store, title: title)
     }
 
     func start(mount: Bool, hidden: Bool) throws {
+        mounts = mount
         do {
             guard (try? store.freeSpace()) != nil else { throw Failure("기기의 남은 용량을 읽지 못해 연결하지 않았습니다.") }
             server.start()
@@ -116,17 +117,18 @@ final class Session {
         }
         return ending.sync {
             if let ended { return ended }
+            let clean = !mounts || Mounter.isMounted(server.source)
             if let reason = force ? nil : Mounter.unmount(server.source) {
                 return (false, "다른 프로그램이 쓰고 있어 꺼내지 못했습니다. 열린 파일과 Finder 창을 닫고 다시 하거나 강제로 꺼내세요(hafs stop --force).\n\(reason)")
             }
-            while !store.drain() { usleep(200_000) }
-            let older = Unsent.files(adb.serial).count
-            let unsent = Unsent.newFolder(adb.serial)
-            let count = store.rescue(to: unsent)
+            while !store.drain(clean: clean) { usleep(200_000) }
+            let older = Unsent.files(adb.serial).count, olderDoubtful = Unsent.doubtful
+            kept = store.rescueAll()
             var lines = [Mounter.isMounted(server.source) ? "볼륨을 꺼내지 못했습니다. hafs stop --force를 다시 실행하세요." : "볼륨을 꺼냈습니다."]
-            if count > 0 { lines.append("기기에 보내지 못한 파일 \(count)개를 맥에 남겼습니다: \(unsent.path)") }
+            lines += kept.lines
             if older > 0 { lines.append("전에 보내지 못한 파일 \(older)개도 맥에 남아 있습니다: \(Unsent.folder.path)") }
-            if count + older == 0 { lines.append("기기에 보내지 못한 파일은 없습니다. 케이블을 뽑아도 됩니다.") }
+            if olderDoubtful > 0 { lines.append("전에 따로 남긴, 다 복사되지 않았을 수 있는 파일 \(olderDoubtful)개도 맥에 있습니다: \(Unsent.folder.path)") }
+            if kept.isEmpty && older + olderDoubtful == 0 { lines.append("기기에 보내지 못한 파일은 없습니다. 케이블을 뽑아도 됩니다.") }
             let result = (true, lines.joined(separator: "\n"))
             ended = result
             return result
@@ -146,8 +148,48 @@ final class Session {
         store.goOffline()
         server.stop()
         guardPipe = nil // 파이프가 닫히면 감시 프로세스도 끝난다.
-        for url in [folder, Self.pidFile] { try? FileManager.default.removeItem(at: url) }
+        Staging.clear(folder)
+        try? FileManager.default.removeItem(at: Self.pidFile)
         if !Mounter.isMounted() { rmdir(Mounter.point) }
+    }
+}
+
+/// 볼륨에 넣은 내용을 기기로 보낼 때까지 두는 곳. 규칙은 하나다.
+/// 기기에 온전히 저장됐거나 `unsent`로 옮긴 것을 확인한 파일만 지운다. 나머지는 연결이 어떻게 끝나도 남기고 있는 곳을 알린다.
+enum Staging {
+    static let folder = Session.support.appendingPathComponent("staging")
+
+    private static func contents(_ url: URL) -> [URL] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []).sorted().map { url.appendingPathComponent($0) }
+    }
+
+    static func clear(_ session: URL) {
+        for file in contents(session) where LocalFile.isDisposable(file) { unlink(file.path) }
+        rmdir(session.path) // 남은 파일이 있으면 지워지지 않는다.
+    }
+
+    /// 지난번에 정상으로 끝나지 않아 남은 파일을 `unsent`로 옮긴다. 옮기지 못한 것은 `count`로 센다. 연결이 없을 때만 부른다.
+    static func recover() -> Kept {
+        var kept = Kept(), folders: [String: URL] = [:]
+        for session in contents(folder) {
+            for file in contents(session) {
+                guard let origin = LocalFile.origin(of: file) else { continue }
+                let key = origin.serial + (origin.whole ? "" : "?")
+                let target = folders[key] ?? Unsent.newFolder(origin.serial, whole: origin.whole)
+                folders[key] = target
+                do {
+                    try LocalFile.moveOut(file, to: target.appendingPathComponent(origin.path))
+                    if origin.whole { kept.whole += 1 } else { kept.doubtful += 1 }
+                } catch { log("남은 임시 파일을 옮기지 못함: \(origin.path): \(error)") }
+            }
+            clear(session)
+        }
+        return kept
+    }
+
+    /// 옮기지 못한 파일과, 0.1.4까지의 앱이 원래 자리를 적지 않고 남긴 파일의 수
+    static func count(except live: URL?) -> Int {
+        contents(folder).filter { $0.lastPathComponent != live?.lastPathComponent }.reduce(0) { $0 + contents($1).count { fileSize($0) > 0 } }
     }
 }
 
@@ -157,12 +199,26 @@ enum Unsent {
 
     private static func suffix(_ serial: String) -> String { "-" + serial.filter { $0.isLetter || $0.isNumber } }
 
-    static func newFolder(_ serial: String) -> URL {
-        folder.appendingPathComponent("\(Int(Date().timeIntervalSince1970))\(suffix(serial))")
+    /// 복사가 끝나기 전이었을 수 있는 파일은 이 말이 붙은 폴더에 따로 둔다. 기기 번호로 끝나지 않으므로 이어서 보내지 않는다.
+    private static let doubtfulMark = " 다 복사되지 않았을 수 있음"
+
+    /// 같은 초에 두 번 만들어도 겹치지 않는, 아직 없는 폴더
+    static func newFolder(_ serial: String, whole: Bool = true) -> URL {
+        var time = Int(Date().timeIntervalSince1970)
+        while true {
+            let url = folder.appendingPathComponent("\(time)\(suffix(serial))\(whole ? "" : doubtfulMark)")
+            if !FileManager.default.fileExists(atPath: url.path) { return url }
+            time += 1
+        }
     }
 
-    static func files(_ serial: String) -> [(file: URL, relative: String)] {
-        let names = ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).filter { $0.hasSuffix(suffix(serial)) }.sorted()
+    static func files(_ serial: String) -> [(file: URL, relative: String)] { files { $0.hasSuffix(suffix(serial)) } }
+    /// 기기와 관계없이 이어서 보낼 수 있는 파일의 수
+    static var all: Int { files { !$0.hasSuffix(doubtfulMark) }.count }
+    static var doubtful: Int { files { $0.hasSuffix(doubtfulMark) }.count }
+
+    private static func files(_ wanted: (String) -> Bool) -> [(file: URL, relative: String)] {
+        let names = ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).filter(wanted).sorted()
         return names.flatMap { name -> [(URL, String)] in
             let base = folder.appendingPathComponent(name)
             let paths = FileManager.default.enumerator(atPath: base.path)?.compactMap { $0 as? String } ?? []

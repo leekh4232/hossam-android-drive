@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// adb 서버(127.0.0.1:5037)와 직접 이야기한다. 파일은 sync 규격, 이름 바꾸기 등은 shell_v2 규격을 쓴다.
@@ -18,6 +19,11 @@ final class Adb {
     private let lock = NSLock()
     private var active: [ObjectIdentifier: Socket] = [:]
     private var offline = false
+    // 보내는 중인 파일과, 마지막으로 읽은 기기의 남은 공간
+    private final class Flight { var left: UInt64; init(_ size: UInt64) { left = size } }
+    private let roomLock = NSLock()
+    private var flights: [ObjectIdentifier: Flight] = [:]
+    private var room: (at: Date, free: UInt64)?
 
     init(serial: String) { self.serial = serial }
 
@@ -152,10 +158,45 @@ final class Adb {
     }
 
     /// 우리가 모르는 사이 기기에 생긴 파일은 덮어쓰지 않는다. 목적지가 폴더면 그 안으로 들어가 버리므로 역시 막는다.
-    /// `size`를 주면 원본의 크기가 같을 때만 옮긴다.
-    func move(_ source: String, to destination: String, replacing: Bool, size: UInt64? = nil) throws {
-        let check = size.map { "[ \"$(stat -c %s -- \"$1\")\" = \($0) ] || { echo '기기에 도착한 크기가 다름' >&2; exit 1; }; " } ?? ""
-        try shell(check + "[ ! \(replacing ? "-d" : "-e") \"$2\" ] || { echo '같은 이름이 이미 있음' >&2; exit 1; }; mv -f -- \"$1\" \"$2\"", [source, destination])
+    func move(_ source: String, to destination: String, replacing: Bool) throws {
+        try shell("[ ! \(replacing ? "-d" : "-e") \"$2\" ] || { echo '같은 이름이 이미 있음' >&2; exit 1; }; mv -f -- \"$1\" \"$2\"", [source, destination])
+    }
+
+    // MARK: 남은 공간
+
+    struct Space { let total: UInt64, available: UInt64 }
+
+    func space(_ path: String) throws -> Space {
+        let text = try shell("stat -f -c '%S %b %a' -- \"$1\"", [path])
+        let numbers = text.split(whereSeparator: \.isWhitespace).compactMap { UInt64($0) }
+        guard numbers.count == 3 else { throw Failure("기기의 남은 용량을 읽지 못함: \(text)") }
+        return Space(total: numbers[0] * numbers[1], available: numbers[0] * numbers[2])
+    }
+
+    /// 보내기 직전에 기기의 남은 공간을 본다. 함께 보내는 파일의 남은 크기도 뺀다.
+    /// 작은 파일마다 묻지 않도록, 1GB 넘게 남으면 2초 안에 읽은 값을 쓴다.
+    private func takeOff(_ size: UInt64) throws -> Flight {
+        try roomLock.sync {
+            let need = flights.values.reduce(size + size / 500 + 4_000_000) { $0 + $1.left }
+            if let room, room.at.timeIntervalSinceNow > -2, room.free > need + 1_000_000_000 {} else {
+                let free = try space(Access.storage).available
+                room = (Date(), free)
+                guard free >= need else { throw Failure("기기의 저장 공간이 모자랍니다. 남은 공간 \(sizeText(free)), 보낼 파일 \(sizeText(size))") }
+            }
+            let flight = Flight(size)
+            flights[ObjectIdentifier(flight)] = flight
+            return flight
+        }
+    }
+
+    /// 보낸 내용이 기기의 저장 장치에 온전히 있는지 본다. 이 확인 전에는 저장했다고 알리거나 맥의 원본을 치우지 않는다.
+    /// 공간이 모자라 쓰지 못한 뒷부분도 기기의 메모리에는 남아 있어, 크기와 해시만 보면 맞는 것처럼 보인다. 못 쓴 것은 fsync만 알려 준다.
+    func verify(_ path: String, size: UInt64, digest: String) throws {
+        try shell("""
+        e=$(dd if=/dev/null of="$1" conv=notrunc,fsync 2>&1) || { echo "저장 장치에 다 쓰지 못함: ${e%%$'\\n'*}" >&2; exit 1; }
+        [ "$(stat -c %s -- "$1")" = \(size) ] || { echo '기기에 도착한 크기가 다름' >&2; exit 1; }
+        e=$(sha256sum < "$1") && [ "${e%% *}" = \(digest) ] || { echo '기기에 저장된 내용이 다름' >&2; exit 1; }
+        """, [path], timeout: 60 + Int(size / 10_000_000))
     }
 
     // MARK: 파일 전송 규격
@@ -228,21 +269,28 @@ final class Adb {
     }
 
     /// 크기를 미리 알릴 필요가 없는 조각 전송이라 4GB가 넘어도 된다. 기기가 받았다고 답해야 끝난다.
-    func send(size: UInt64, to path: String, mtime: UInt32, read: (UInt64, Int) throws -> Data, progress: (UInt64) throws -> Void = { _ in }) throws {
-        try withFiles(path, timeout: 30) { socket in
+    /// 보낸 내용의 SHA-256을 준다. `verify`로 확인해야 저장된 것이다.
+    func send(size: UInt64, to path: String, mtime: UInt32, read: (UInt64, Int) throws -> Data, progress: (UInt64) throws -> Void = { _ in }) throws -> String {
+        let flight = try takeOff(size)
+        defer { roomLock.sync { flights[ObjectIdentifier(flight)] = nil } }
+        return try withFiles(path, timeout: 30) { socket in
+            var hash = SHA256()
             try socket.write(Self.syncRequest("SEND", "\(path),\(0o100644)"))
             var offset: UInt64 = 0
             while offset < size {
                 let data = try read(offset, Int(min(UInt64(Self.chunk), size - offset)))
                 guard !data.isEmpty else { throw Failure("보내는 중에 파일이 짧아짐") }
                 try socket.write(Data("DATA".utf8) + Data(littleEndian: UInt32(data.count)) + data)
+                hash.update(data: data)
                 offset += UInt64(data.count)
+                roomLock.sync { flight.left = size - offset }
                 try progress(offset)
             }
             try socket.write(Data("DONE".utf8) + Data(littleEndian: mtime))
             socket.setTimeout(180) // 큰 파일은 기기가 마지막 답을 늦게 준다. 케이블이 빠지면 goOffline이 바로 깨운다.
             let reply = try socket.read(8)
             guard reply.prefix(4) == Data("OKAY".utf8) else { throw Self.failure(socket, reply.littleEndian(UInt32.self, at: 4)) }
+            return hash.finalize().map { String(format: "%02x", $0) }.joined()
         }
     }
 

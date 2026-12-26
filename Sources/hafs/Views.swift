@@ -427,16 +427,37 @@ private struct UnsentNotice: View {
     }
 }
 
+/// 앱이 대신 정할 수 없어 사용자가 직접 확인해야 하는 파일
+private struct CheckNotice: View {
+    @ObservedObject var model: AppModel
+    var body: some View {
+        let doubtful = model.now.doubtful ?? 0, stuck = model.now.stuck ?? 0
+        if doubtful > 0 {
+            Notice(kind: .bad, title: "\(doubtful)개는 다 복사되지 않았을 수 있습니다",
+                   text: "복사가 끝나기 전에 연결이 끝났을 수 있어 이어서 보내지 않습니다. 원본과 견주어 본 뒤 다시 넣거나 지우세요. 지우면 이 알림도 사라집니다.") {
+                Button("Finder에서 보기") { model.showUnsent() }.buttonStyle(Push())
+            }
+        }
+        if stuck > 0 {
+            Notice(kind: .plain, title: "임시 폴더에 파일 \(stuck)개가 남아 있습니다",
+                   text: "맥에 옮기지 못했거나, 0.1.4까지의 앱이 비정상으로 끝나며 이름 없이 남긴 파일입니다. 보내지 못한 파일일 수 있어 지우지 않았습니다. 확인한 뒤 지우면 이 알림도 사라집니다.") {
+                Button("Finder에서 보기") { model.showStaging() }.buttonStyle(Push())
+            }
+        }
+    }
+}
+
 private struct TransferPanel: View {
     @ObservedObject var model: AppModel
     var body: some View {
         let progress = model.now.progress, busy = model.now.isBusy
         if model.now.unsent > 0 && !model.now.resending { UnsentNotice(model: model) }
+        CheckNotice(model: model)
         if busy {
             Text("완료될 때까지 케이블을 뽑지 마세요.").fontWeight(.semibold)
             Fine("Finder의 복사가 끝난 뒤에도 \(model.now.name)에 저장하는 일이 이어집니다.")
         }
-        if progress.items.isEmpty && model.now.unsent == 0 {
+        if progress.items.isEmpty && model.now.unsent + model.now.toCheck == 0 {
             Text("진행 중인 전송이 없습니다. Finder에서 파일을 끌어다 놓으면 여기에 나타납니다.").foregroundColor(Tint.text2)
                 .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.vertical, 28)
         }
