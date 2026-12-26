@@ -24,7 +24,7 @@
 - macOS 13 이상. 27.2.1(Apple 칩)에서만 확인
 - 데이터 전송이 되는 USB 케이블
 - USB 디버깅을 켠 안드로이드 기기
-- 구글의 `adb`. **앱에 들어 있지 않으므로 따로 설치 필요**
+- 구글의 `adb`. **앱에 들어 있지 않으므로 따로 설치 필요.** 앱을 Homebrew로 설치하면 함께 설치
 
 ### adb 설치
 
@@ -45,6 +45,32 @@ Homebrew를 쓰지 않으면 [SDK Platform-Tools](https://developer.android.com/
 USB 디버깅을 허용한 컴퓨터는 기기의 파일과 설정을 다룰 수 있음. 본인 컴퓨터에서만 허용해야 함
 
 ## 설치
+
+### Homebrew로 설치
+
+맥에서 권장하는 방법임. [Homebrew](https://brew.sh/)가 없으면 터미널에서 아래 명령으로 먼저 설치하고, 끝에 나오는 「Next steps」의 명령까지 실행함
+
+```sh
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+```
+
+이어서 앱을 설치함. 서명이 없는 앱이라 처음 열기 전에 둘째 명령을 한 번 실행함. 이 명령은 macOS의 확인 절차를 건너뛰므로 이 방법으로 받은 앱에만 써야 함. 앱이 쓰는 `adb`도 함께 설치됨
+
+```sh
+brew install --cask leekh4232/tap/hossam-android-drive
+xattr -dr com.apple.quarantine "/Applications/Hossam Android Drive.app"
+```
+
+직접 받은 앱이 「응용 프로그램」 폴더에 있으면 설치가 멈춤. 앱을 끝내고 휴지통으로 옮긴 뒤 다시 설치함. 설정은 남음
+
+### 업데이트와 삭제
+
+- 맥 업데이트: 앱을 끝낸 뒤 `brew update`, `brew upgrade --cask hossam-android-drive` 실행. 맥이 다시 막으면 `xattr` 명령 재실행
+- 맥 삭제: `brew uninstall --cask hossam-android-drive`
+
+지우기 전에 「로그인할 때 열기」를 끄고 앱을 끝냄. 설정은 지워지지 않음
+
+### 직접 내려받기
 
 1. 릴리스의 `Hossam-Android-Drive-0.1.4.zip`을 풀어 「응용 프로그램」 폴더로 이동
 2. 앱 열기. 애플의 공증을 받지 않아 처음에는 macOS가 막음
