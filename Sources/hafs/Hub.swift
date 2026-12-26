@@ -2,7 +2,7 @@ import Foundation
 
 /// 이름과 판 번호는 여기서만 고친다. build.sh도 이 두 줄을 읽는다.
 let appName = "Hossam Android Drive"
-let appVersion = "0.1.2"
+let appVersion = "0.1.3"
 
 struct Settings: Codable, Equatable {
     var autoConnect = true
@@ -246,7 +246,10 @@ final class Hub {
         // 화면은 hub 다음에 store를 잠근다. store를 쥔 채 불린 여기서 바로 hub를 잠그면 서로 기다리게 된다.
         session.store.onSaved = { [self] count in DispatchQueue.global().async { self.note("나", "\(count)개 넣기 완료") } }
         session.store.onRefused = { [self] in refuse($0) }
-        session.onTrash = { [self] in note("나", "\($0)개 삭제, 보관함에 넣음"); refreshTrash() }
+        session.onTrash = { [self] count in
+            if count > 0 { note("나", "\(count)개 삭제, 보관함에 넣음") }
+            refreshTrash()
+        }
         session.onEnd = { [self] in ended(session, $0, $1) }
         try session.start(mount: config.mount, hidden: config.hidden)
         lock.sync {

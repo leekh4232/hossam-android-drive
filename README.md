@@ -46,7 +46,7 @@ USB 디버깅을 허용한 컴퓨터는 기기의 파일과 설정을 다룰 수
 
 ## 설치
 
-1. 릴리스의 `Hossam-Android-Drive-0.1.1.zip`을 풀어 「응용 프로그램」 폴더로 이동
+1. 릴리스의 `Hossam-Android-Drive-0.1.3.zip`을 풀어 「응용 프로그램」 폴더로 이동
 2. 앱 열기. 애플의 공증을 받지 않아 처음에는 macOS가 막음
 3. 시스템 설정의 「개인정보 보호 및 보안」에서 「그래도 열기」 선택
 
@@ -150,7 +150,7 @@ xcode-select --install   # Command Line Tools가 없을 때만
 ```
 
 - `dist/Hossam Android Drive.app`: Apple 칩과 Intel 겸용 앱
-- `dist/Hossam-Android-Drive-0.1.1.zip`: 내려받기용 압축 파일. 서명과 실행 권한 유지
+- `dist/Hossam-Android-Drive-0.1.3.zip`: 내려받기용 압축 파일. 서명과 실행 권한 유지
 - 이름과 판 번호: `Sources/hafs/Hub.swift`의 `appName`, `appVersion`
 
 ## 라이선스

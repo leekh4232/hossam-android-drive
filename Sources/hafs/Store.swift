@@ -215,6 +215,14 @@ final class Store {
         return name
     }
 
+    /// 새로 만들 이름을 확인한다. 받지 않는 문자로 거절하면 Finder가 만들다 만 폴더를 치우므로 그 묶음에 적어 둔다.
+    private func newName(_ name: String, in dir: Node) throws -> String {
+        do { return try Self.validName(name) } catch NFSStatus.inval {
+            lock.sync { dir.copyRun?.refuse() }
+            throw NFSStatus.inval
+        }
+    }
+
     private func checkAccess(_ dir: Node, _ name: String) throws {
         let path = lock.sync { self.path(dir) + "/" + name }
         guard Access.allows(path) else {
@@ -459,7 +467,7 @@ final class Store {
     }
 
     func create(_ dir: Node, _ name: String, exclusive: Bool) throws -> Node {
-        let name = try Self.validName(name)
+        let name = try newName(name, in: dir)
         if !Self.isJunk(name) { try checkAccess(dir, name) }
         try load(dir)
         let file = try LocalFile(in: session)
@@ -480,7 +488,7 @@ final class Store {
     // MARK: 기기를 바꾸는 작업
 
     func mkdir(_ dir: Node, _ name: String) throws -> Node {
-        let name = try Self.validName(name)
+        let name = try newName(name, in: dir)
         try checkAccess(dir, name)
         try load(dir)
         return try jobs.run("mkdir \(dir.id) \(name)") { [self] in

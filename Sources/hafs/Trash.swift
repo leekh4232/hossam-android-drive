@@ -21,6 +21,7 @@ final class Trash {
     private var last = Date.distantPast
     private var taken = Set<String>()
     private var count = 0
+    private var changed = false // 파일 수에 넣지 않는 빈 폴더만 옮겨도 화면의 목록을 새로 읽게 한다.
 
     init(adb: Adb, root: String) { self.adb = adb; self.root = root }
 
@@ -42,7 +43,7 @@ final class Trash {
         try adb.shell("""
         mv -- "$1" "$2" 2>/dev/null || { mkdir -p -- "${2%/*}" && touch -- "$3"/.nomedia && mv -- "$1" "$2"; }
         """, [path, place(for: original ?? path), folder], timeout: timeout)
-        lock.sync { count += 1 }
+        lock.sync { count += 1; changed = true }
     }
 
     /// Finder는 폴더 안을 먼저 지우고 폴더를 지운다. 되돌릴 수 있게 빈 폴더의 자리를 남기고,
@@ -62,13 +63,14 @@ final class Trash {
         done
         rmdir -- "$1"
         """, [path, place(for: path), folder])
+        lock.sync { changed = true }
     }
 
-    /// 지우기가 잠잠해졌을 때 한 번, 그동안 보관한 수를 준다.
+    /// 지우기가 잠잠해졌을 때 한 번, 그동안 보관한 파일 수를 준다. 폴더만 지웠으면 0이다.
     func settled() -> Int? {
         lock.sync {
-            guard count > 0, last.timeIntervalSinceNow < -Self.gap else { return nil }
-            defer { count = 0 }
+            guard changed, last.timeIntervalSinceNow < -Self.gap else { return nil }
+            defer { (count, changed) = (0, false) }
             return count
         }
     }

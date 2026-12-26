@@ -12,7 +12,7 @@ if not SERIAL.startswith("emulator-"): sys.exit("에뮬레이터에서만 시험
 SHOTS = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else None
 PARTS = sys.argv[3:] or ["names", "screens", "tray", "refused", "folder"]
 HERE = os.path.dirname(os.path.abspath(__file__))
-NAME, VERSION, DEVICE = "Hossam Android Drive", "0.1.2", "예시 태블릿"
+NAME, VERSION, DEVICE = "Hossam Android Drive", "0.1.3", "예시 태블릿"
 BUILT = os.path.abspath(f"{HERE}/../dist/{NAME}.app")
 ZIP = os.path.abspath(f"{HERE}/../dist/{NAME.replace(' ', '-')}-{VERSION}.zip")
 ADB = os.path.expanduser("~/Library/Android/sdk/platform-tools/adb")
@@ -245,23 +245,31 @@ def hidden():
 def refused():
     """거절된 복사가 만든 폴더는 흔적 없이 치우고, 원래 있던 것과 사용자가 만든 폴더는 그대로 두거나 보관함에 남긴다."""
     global pid
-    source = f"{WORK}/거절 시험"; os.makedirs(f"{source}/1강/깊은 곳"); open(f"{source}/1강/깊은 곳/.숨은 메모", "w").write("원본")
+    hidden = ".숨은 메모" # 나머지 둘은 기기가 받지 않는 문자가 파일과 폴더 이름에 든 경우다.
+    sources = {name: f"{WORK}/거절 시험 {number}" for number, name in enumerate([hidden, "왜?.txt", "10:30 회의/메모.txt"])}
+    for name, source in sources.items(): os.makedirs(os.path.dirname(f"{source}/1강/깊은 곳/{name}")); open(f"{source}/1강/깊은 곳/{name}", "w").write("원본"); open(f"{source}/1강/본문.txt", "w").write("본문")
     def finder(command): return subprocess.run(["/usr/bin/osascript", "-e", f'with timeout of 30 seconds\ntell application "Finder" to {command}\nend timeout'], capture_output=True, text=True, timeout=40)
     def item(path): return f'(POSIX file "{path}" as alias)'
-    def trash(): return [batch["title"] for batch in json.loads(hafs("trash", "--json", "--serial", SERIAL))] # 앱 화면의 목록은 빈 폴더만 지우면 새로 읽지 않는다.
+    def trash(): return [batch["title"] for batch in json.loads(hafs("trash", "--json", "--serial", SERIAL))]
+    def on_screen(count): return wait(lambda: [batch["title"] for batch in state()["trash"]] == ["빈 폴더"] * count, 12) # 지우기가 5초 잠잠해진 뒤 새로 읽는다.
     def gone(name): return wait(lambda: name not in shell(f"ls {ROOT}").split("\n"), 5)
     prepare(sawTrashNotice=True); pid = 0; pid = launch("user")
     check("내 에뮬레이터에 연결", wait(lambda: state()["phase"] == "connected") and state()["serial"] == SERIAL, state())
     shell(f"mkdir -p {ROOT}/원래/빈것 && echo 원래 > {ROOT}/원래/원래.txt"); time.sleep(6) # 맥이 새 목록을 읽게 한다.
-    out = finder(f"duplicate {item(source)} to {item(POINT + '/원래')}")
-    check("Finder 복사가 거절됨", out.returncode != 0 and state().get("refused") == ".숨은 메모", (out.stdout + out.stderr, state().get("refused")))
-    check("만들다 만 폴더가 남지 않음", wait(lambda: sorted(shell(f"ls {ROOT}/원래").split()) == ["빈것", "원래.txt"], 5) and shell(f"cat {ROOT}/원래/원래.txt") == "원래\n", shell(f"ls -R {ROOT}"))
-    time.sleep(2); check("보관함에 흔적 없음", trash() == [] and not shell(f"find {ROOT}/.hafs-trash -type d 2>/dev/null").split("\n")[1:-1], (trash(), shell(f"find {ROOT}/.hafs-trash")))
+    for name, source in sources.items():
+        out = finder(f"duplicate {item(source)} to {item(POINT + '/원래')}")
+        check(f"{name}: Finder 복사가 거절됨", out.returncode != 0 and state().get("refused") == hidden, (out.stdout + out.stderr, state().get("refused")))
+        check(f"{name}: 만들다 만 폴더가 남지 않음", wait(lambda: sorted(shell(f"ls {ROOT}/원래").split()) == ["빈것", "원래.txt"], 5) and shell(f"cat {ROOT}/원래/원래.txt") == "원래\n", shell(f"ls -R {ROOT}"))
+        time.sleep(2); check(f"{name}: 보관함에 흔적 없음", trash() == [] and not shell(f"find {ROOT}/.hafs-trash -type d 2>/dev/null").split("\n")[1:-1], (trash(), shell(f"find {ROOT}/.hafs-trash")))
+        hafs("empty", "--confirm", "--serial", SERIAL) # 앞의 실패가 다음 확인에 섞이지 않게 한다.
     out = finder(f"delete {item(POINT + '/원래/빈것')}"); check("원래 있던 빈 폴더를 지우면 보관함에 남음", wait(lambda: trash() == ["빈 폴더"], 8), (out.stderr, trash()))
-    sh("/bin/mkdir", f"{POINT}/새로"); time.sleep(3); finder(f"duplicate {item(source)} to {item(POINT + '/새로')}")
-    time.sleep(6); finder(f"delete {item(POINT + '/새로')}") # 보관함은 5초를 쉬어야 다른 묶음으로 나눈다.
-    check("사용자가 만든 폴더는 거절 뒤에 지워도 보관함에 남음", gone("새로") and wait(lambda: trash() == ["빈 폴더"] * 2, 8) and shell(f"ls {ROOT}/.hafs-trash/*").split().count("새로") == 1, (trash(), shell(f"ls -R {ROOT}/.hafs-trash")))
-    check("맥의 원본 보존", open(f"{source}/1강/깊은 곳/.숨은 메모").read() == "원본")
+    check("빈 폴더만 지워도 화면의 보관함이 갱신됨", on_screen(1), state()["trash"])
+    for number, (name, source) in enumerate(sources.items(), 1):
+        mine = f"새로{number}"; sh("/bin/mkdir", f"{POINT}/{mine}"); time.sleep(3); finder(f"duplicate {item(source)} to {item(f'{POINT}/{mine}')}")
+        time.sleep(6); finder(f"delete {item(f'{POINT}/{mine}')}") # 보관함은 5초를 쉬어야 다른 묶음으로 나눈다.
+        check(f"{name}: 사용자가 만든 폴더는 거절 뒤에 지워도 보관함에 남음", gone(mine) and wait(lambda: trash() == ["빈 폴더"] * (number + 1), 8) and shell(f"ls {ROOT}/.hafs-trash/*").split().count(mine) == 1, (trash(), shell(f"ls -R {ROOT}/.hafs-trash")))
+    check("화면의 보관함도 같음", on_screen(len(sources) + 1), state()["trash"])
+    check("맥의 원본 보존", all(open(f"{source}/1강/깊은 곳/{name}").read() == "원본" and open(f"{source}/1강/본문.txt").read() == "본문" for name, source in sources.items()))
 
 
 def tree(path): return {os.path.relpath(os.path.join(d, f), path): (digest(os.path.join(d, f)), os.stat(os.path.join(d, f)).st_mtime) for d, _, files in os.walk(path) for f in files}
