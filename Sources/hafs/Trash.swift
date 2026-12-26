@@ -19,30 +19,37 @@ final class Trash {
     private let lock = NSLock()
     private var current = ""
     private var last = Date.distantPast
-    private var taken = Set<String>()
     private var count = 0
     private var changed = false // 파일 수에 넣지 않는 빈 폴더만 옮겨도 화면의 목록을 새로 읽게 한다.
 
     init(adb: Adb, root: String) { self.adb = adb; self.root = root }
 
-    private func place(for path: String) -> String {
-        let relative = String(path.dropFirst(root.count + 1))
-        return lock.sync {
-            if last.timeIntervalSinceNow < -Self.gap || taken.contains(relative) {
-                current = "\(Int(Date().timeIntervalSince1970 * 1000))-\(randomHex(4))"
-                taken = []
-            }
+    private func place(for path: String, fresh: Bool) -> String {
+        lock.sync {
+            if fresh || last.timeIntervalSinceNow < -Self.gap { current = "\(Int(Date().timeIntervalSince1970 * 1000))-\(randomHex(4))" }
             last = Date()
-            taken.insert(relative)
-            return "\(folder)/\(current)/\(relative)"
+            return "\(folder)/\(current)\(path.dropFirst(root.count))"
         }
     }
 
+    /// 묶음의 그 자리에 먼저 지운 것이 있으면 새 묶음에 넣는다. 대소문자만 다른 이름도 안드로이드에서는 같은 자리라, 같은지는 기기에서 본다.
+    /// `command`는 자리가 차 있어 옮기지 않았으면 「\(full)」을 출력한다.
+    private func put(_ path: String, at original: String, timeout: Int = 15, _ command: String) throws {
+        for fresh in [false, true] {
+            if try adb.shell(command, [path, place(for: original, fresh: fresh), folder], timeout: timeout) != Self.full + "\n" { return }
+        }
+        throw Failure("보관함에 자리를 만들지 못함: \(path)")
+    }
+    private static let full = "자리 있음"
+
     /// 폴더는 숨은 항목까지 통째로 옮긴다. `original`은 되돌릴 때 쓸 자리가 지금 경로와 다를 때 준다.
     func take(_ path: String, original: String? = nil, timeout: Int = 15) throws {
-        try adb.shell("""
-        mv -- "$1" "$2" 2>/dev/null || { mkdir -p -- "${2%/*}" && touch -- "$3"/.nomedia && mv -- "$1" "$2"; }
-        """, [path, place(for: original ?? path), folder], timeout: timeout)
+        try put(path, at: original ?? path, timeout: timeout, """
+        [ -e "$1" ] || { echo '없는 파일' >&2; exit 1; }
+        [ -d "${2%/*}" ] || { mkdir -p -- "${2%/*}" 2>/dev/null && touch -- "$3"/.nomedia; } || { echo '\(Self.full)'; exit 0; }
+        [ ! -e "$2" ] || { echo '\(Self.full)'; exit 0; }
+        mv -- "$1" "$2"
+        """)
         lock.sync { count += 1; changed = true }
     }
 
@@ -50,19 +57,21 @@ final class Trash {
     /// Finder가 모르는 숨은 항목이 남아 있으면 그 자리로 함께 옮긴다. 보이는 파일이 있으면 지우지 않는다.
     /// `leftover`는 거절된 복사가 만든 폴더다. 정말 비어 있을 때만 자리를 남기지 않고 치운다.
     func takeEmptied(_ path: String, leftover: Bool) throws {
-        try adb.shell("""
+        try put(path, at: path, """
         rm -f -- "$1"/\(Store.ownPrefix)*.part
         \(leftover ? "rmdir -- \"$1\" 2>/dev/null && exit 0" : "")
-        mkdir -p -- "$2" && touch -- "$3"/.nomedia || exit 1
+        mkdir -p -- "$2" 2>/dev/null && touch -- "$3"/.nomedia || { echo '\(Self.full)'; exit 0; }
         rmdir -- "$1" 2>/dev/null && exit 0
         for item in "$1"/*; do
             [[ -L $item || ( ! -f $item && ! -d $item ) ]] || { echo '폴더가 비어 있지 않음' >&2; exit 1; }
         done
         for item in "$1"/* "$1"/.[!.]* "$1"/..?*; do
-            [[ ! -e $item && ! -L $item ]] || mv -- "$item" "$2"/ || exit 1
+            [[ -e $item || -L $item ]] || continue
+            [ ! -e "$2/${item##*/}" ] || { echo '\(Self.full)'; exit 0; }
+            mv -- "$item" "$2"/ || exit 1
         done
         rmdir -- "$1"
-        """, [path, place(for: path), folder])
+        """)
         lock.sync { changed = true }
     }
 
