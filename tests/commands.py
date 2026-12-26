@@ -6,6 +6,9 @@ app을 붙이면 앱을 켜 두고 같은 시험을 앱의 연결로 한다. 붙
 """
 import json, os, subprocess, sys, tempfile, time, unicodedata
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isolated
+
 SERIAL = sys.argv[1]
 APP = "app" in sys.argv[2:]
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -147,6 +150,7 @@ try:
 finally:
     if app: app.terminate(); check("앱 정상 종료", app.wait(30) == 0)
     shell(f"[ -e {ROOT}/.hafs-test ] && rm -r {ROOT}")
+    isolated.remove()
     subprocess.run(["/bin/rm", "-r", WORK]) # 이 시험이 방금 만든 임시 폴더
 print(f"\n통과 {passed}, 실패 {failed}")
 sys.exit(failed > 0)

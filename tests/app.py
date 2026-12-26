@@ -6,11 +6,14 @@
 """
 import glob, json, os, plistlib, signal, subprocess, sys, tempfile, time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isolated
+from isolated import HOME, POINT, mounted
+
 SERIAL, LOOK = sys.argv[1:3]
 HERE = os.path.dirname(os.path.abspath(__file__))
 HAFS = glob.glob(f"{HERE}/../dist/*.app/Contents/MacOS/hafs")[0]
 ADB = os.path.expanduser("~/Library/Android/sdk/platform-tools/adb")
-POINT = os.path.expanduser("~/hafs/Phone")
 FOLDER = "hafs-app"; ROOT = f"/sdcard/{FOLDER}"
 WORK = tempfile.mkdtemp(prefix="hafs-", dir="/tmp")
 passed = failed = 0
@@ -26,7 +29,6 @@ def shell(command): return subprocess.run([ADB, "-s", SERIAL, "shell", command],
 def hafs(*args): return subprocess.run([HAFS, *args], capture_output=True, text=True, timeout=120).stdout
 def state(): return json.loads(hafs("status", "--json"))
 def sh(*args): return subprocess.run(args, capture_output=True, text=True, timeout=60)
-def mounted(): return f" on {POINT} (nfs" in sh("/sbin/mount").stdout
 
 def wait(condition, timeout=20):
     end = time.time() + timeout
@@ -114,7 +116,7 @@ def transfer():
     sh(ADB, "-s", SERIAL, "reconnect")
     check("끊기면 볼륨 정리", wait(lambda: any(a["text"] == "연결 끊김" for a in state()["activity"][:4]), 10))
     check("다시 붙으면 저절로 연결", wait(lambda: state()["phase"] == "connected", 30)); check("보내지 못한 파일을 알림", state()["unsent"] > 0, state()["unsent"])
-    left = glob.glob(os.path.expanduser("~/hafs/unsent/*/*.mp4"))[0]; sh("/bin/cp", f"{WORK}/예시 강의안 1강.pdf", os.path.dirname(left))
+    left = glob.glob(f"{HOME}/hafs/unsent/*/*.mp4")[0]; sh("/bin/cp", f"{WORK}/예시 강의안 1강.pdf", os.path.dirname(left))
     hafs("resend"); check("이어서 보내기", wait(lambda: state()["unsent"] == 0 and state()["progress"]["waiting"] == 0, 60), state().get("problem"))
     check("같은 이름은 둘 다 남김", "예시 강의안 1강 2.pdf" in shell(f"ls {ROOT}"), shell(f"ls {ROOT}"))
     check("이어 보낸 내용 크기", str(os.path.getsize(path)) in shell(f"stat -c %s {ROOT}/*.mp4"))
@@ -126,11 +128,8 @@ def transfer():
     quit()
 
 
-if mounted() or hafs("status", "--json") and state()["phase"] != "waiting": sys.exit("이미 연결되어 있어 시험하지 않음")
-dog = subprocess.Popen([f"{HERE}/watchdog.sh", "240"], stdout=open("/tmp/hafs-watchdog.log", "a"), stderr=subprocess.STDOUT)
+dog = isolated.watchdog(240)
 open(f"{WORK}/press.swift", "w").write(PRESS); sh("/usr/bin/swiftc", f"{WORK}/press.swift", "-o", f"{WORK}/press")
-settings = os.path.expanduser("~/Library/Application Support/hafs/settings.json")
-if os.path.exists(settings): os.rename(settings, f"{WORK}/settings.json") # 처음 켠 모습부터 본다. 끝나면 되돌린다.
 try: device(); ai(); transfer()
 finally:
     if app and app.poll() is None: app.terminate(); app.wait(30)
@@ -138,8 +137,7 @@ finally:
     dog.terminate()
     check("보낸 임시 파일이 기기에 없음", not shell(f"find {ROOT} -name '.hafs-*.part'").strip())
     shell(f"[ -e {ROOT}/.hafs-test ] && rm -r {ROOT}")
-    for left in glob.glob(os.path.expanduser(f"~/hafs/unsent/*-{SERIAL.replace('-', '')}")): sh("/bin/mv", left, WORK) # 취소 시험이 남긴 것
-    if os.path.exists(f"{WORK}/settings.json"): os.replace(f"{WORK}/settings.json", settings)
+    isolated.remove()
     subprocess.run(["/bin/rm", "-r", WORK]) # 이 시험이 방금 만든 임시 폴더
 print(f"\n통과 {passed}, 실패 {failed}. 기록: /tmp/hafs-app.log")
 sys.exit(failed > 0)

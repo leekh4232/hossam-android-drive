@@ -8,6 +8,8 @@ import json, os, re, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isolated
+from isolated import HOME, POINT, mounted
 from nfs_client import *
 
 SERIAL, WHAT = sys.argv[1:3]
@@ -15,8 +17,7 @@ assert SERIAL.startswith("emulator-"), "에뮬레이터에서만 할 수 있음"
 HERE = os.path.dirname(os.path.abspath(__file__))
 HAFS = os.path.join(HERE, "../.build/release/hafs")
 ADB = os.path.expanduser("~/Library/Android/sdk/platform-tools/adb")
-POINT = os.path.expanduser("~/hafs/Phone")
-UNSENT = os.path.expanduser(f"~/hafs/unsent/1000000000-{SERIAL.replace('-', '')}")
+UNSENT = f"{HOME}/hafs/unsent/1000000000-{SERIAL.replace('-', '')}"
 WORK = tempfile.mkdtemp(prefix="hafs-", dir="/tmp")
 BASE = "Download/hafs-access"; ROOT = f"/sdcard/{BASE}"
 ZW, ZWJ, BOM, ACUTE = "\u200b", "\u200d", "\ufeff", "\u0301"
@@ -43,7 +44,6 @@ def wait(condition, timeout=30):
         time.sleep(0.2)
     return False
 def saved(): return wait(lambda: "에 저장됨. 케이블을" in hafs("status"))
-def mounted(): return f" on {POINT} (nfs" in run("/sbin/mount")[1]
 
 
 def link(): root(f"cd /data/media/0/{BASE} && ln -s /storage/emulated/0/Android/media/hafs-guard link && ln -s /data/local link2")
@@ -168,7 +168,7 @@ def nfs(source):
     check("거절된 뒤 막힌 곳 그대로", snapshot() == before, "")
     root(f"cd /data/media/0/{BASE} && rm swap && mv swap2 swap"); hafs("cancel"); time.sleep(5.5)
 
-    st, h = c.create(base, "새 파일.txt"); c.write(h, 0, b"hello", 2); check("기본 작업: 만들기와 저장", saved() and shell(f"cat '{ROOT}/새 파일.txt'") == "hello", hafs("status"))
+    st, h = c.create(base, "새 파일.txt"); c.write(h, 0, b"hello", 2); check("기본 작업: 만들기와 저장", wait(lambda: shell(f"cat '{ROOT}/새 파일.txt'") == "hello"), hafs("status")) # 앞에서 거절된 evil.txt가 맥에 남아 「모두 저장됨」은 나오지 않는다.
     check("기본 작업: 이름 바꾸기, 읽기, 삭제", c.rename(base, "새 파일.txt", base, "바꿈.txt") == 0 and c.readfile(c.lookup(base, "바꿈.txt")[1], 0, 9)[1] == b"hello" and c.remove(base, "바꿈.txt") == 0)
     check("아래 폴더의 Android는 보통 이름", c.mkdir(base, "Android") == 0 and c.rename(base, "Android", top, "Android") == INVAL and c.rmdir(base, "Android") == 0)
     for n in ("a.txt",): c.remove(base, n)
@@ -231,8 +231,7 @@ dog = server = None
 try:
     prepare(); log = open("/tmp/hafs-access.log", "w")
     if WHAT != "commands":
-        assert not mounted(), "이미 마운트되어 있음"
-        dog = subprocess.Popen([f"{HERE}/watchdog.sh", "400", "20"], stdout=open("/tmp/hafs-watchdog.log", "a"), stderr=subprocess.STDOUT)
+        dog = isolated.watchdog(400, 20)
         mode = {"nfs": ["start", "--all", "--no-mount"], "mounted": ["start", "--all"], "app": ["app", "--adb", "/none", "--hidden", "--test-answer", "yes"]}[WHAT]
         server = subprocess.Popen([HAFS, *mode, "--serial", SERIAL], stdout=log, stderr=log, stdin=subprocess.DEVNULL)
         ready = {"nfs": lambda: "서버만 켰습니다" in open("/tmp/hafs-access.log").read(), "mounted": mounted, "app": lambda: json.loads(hafs("status", "--json"))["phase"] == "connected"}[WHAT]
@@ -248,6 +247,7 @@ finally:
     if dog: dog.terminate()
     unlink()
     shell(f"rm -rf {GUARDED} {ROOT} /sdcard/Documents/hafs-moved /sdcard/.hafs-trash")
+    isolated.remove()
     subprocess.run(["/bin/rm", "-r", WORK]) # 이 시험이 방금 만든 임시 폴더
 print(f"\n통과 {passed}, 실패 {failed}")
 sys.exit(failed > 0)

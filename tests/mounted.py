@@ -6,13 +6,16 @@
 """
 import glob, hashlib, os, re, signal, subprocess, sys, tempfile, threading, time, unicodedata
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isolated
+from isolated import HOME, POINT, SUPPORT, mounted
+
 SERIAL, WHAT = sys.argv[1:3]
 SIZE = int(next((a for a in sys.argv[3:] if a.isdigit()), 2048))
 VISIBLE = "--visible" in sys.argv or WHAT.startswith("finder")
 HERE = os.path.dirname(os.path.abspath(__file__))
 HAFS = os.path.join(HERE, "../.build/release/hafs")
 ADB = os.path.expanduser("~/Library/Android/sdk/platform-tools/adb")
-POINT = os.path.expanduser("~/hafs/Phone")
 FOLDER = "hafs-mounted"
 ROOT = f"/sdcard/{FOLDER}"
 WORK = tempfile.mkdtemp(prefix="hafs-", dir="/tmp")
@@ -40,7 +43,6 @@ def run(*args, timeout=60):
 
 def shell(command, timeout=120): return subprocess.run([ADB, "-s", SERIAL, "shell", command], capture_output=True, timeout=timeout).stdout
 def hafs(*args): return run(HAFS, *args, timeout=600)[1]
-def mounted(): return f" on {POINT} (nfs" in run("/sbin/mount")[1]
 def digest(path):
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -169,7 +171,7 @@ def interrupted(break_it, limit):
 
 def rescued(path):
     server.wait(60)
-    found = max(glob.glob(os.path.expanduser("~/hafs/unsent/*/큰 파일.bin")), key=os.path.getmtime, default=None)
+    found = max(glob.glob(f"{HOME}/hafs/unsent/*/큰 파일.bin"), key=os.path.getmtime, default=None)
     check("보내지 못한 파일이 맥에 그대로 남음", found and digest(found) == digest(path), found)
 
 
@@ -180,7 +182,7 @@ def cut():
 
 def crash():
     interrupted(lambda: server.kill(), 60)
-    check("임시 파일이 맥에 남음", glob.glob(os.path.expanduser("~/Library/Application Support/hafs/staging/*/*")))
+    check("임시 파일이 맥에 남음", glob.glob(f"{SUPPORT}/staging/*/*"))
 
 
 def freeze():
@@ -239,9 +241,16 @@ def finder_cut():
     rescued(path)
 
 
+def guard_name():
+    """이 시험의 감시 프로세스만 찾는 이름. 볼륨 주소가 없으면 설치해 쓰고 있는 앱의 것까지 잡으므로 멈춘다."""
+    source = isolated.source()
+    assert source, "마운트한 볼륨이 없음"
+    return f"hafs __guard {re.escape(source)}"
+
+
 def guard():
     """앞 연결의 감시 프로세스가 늦게 깨어나도 새 볼륨을 끄지 않고, 끝난 뒤 남지도 않는지 본다."""
-    guards = lambda: run("/usr/bin/pgrep", "-f", "hafs __guard")[1].split()
+    ours = guard_name(); guards = lambda: run("/usr/bin/pgrep", "-f", ours)[1].split()
     check("감시 프로세스 하나", len(guards()) == 1, guards())
     old = subprocess.Popen([HAFS, "__guard", "127.0.0.1:/0123"], stdin=subprocess.PIPE)
     old.stdin.close(); check("앞 감시 프로세스 끝남", old.wait(10) == 0)
@@ -251,15 +260,14 @@ def guard():
 
 def orphan():
     """감시 프로세스까지 함께 죽으면 macOS의 deadtimeout만 남는다."""
+    ours = guard_name()
     def both():
-        subprocess.run(["/usr/bin/pkill", "-9", "-f", "hafs __guard"]); server.kill()
+        subprocess.run(["/usr/bin/pkill", "-9", "-f", ours]); server.kill()
     interrupted(both, 90)
 
 
-dog = subprocess.Popen([f"{HERE}/watchdog.sh", str(900 if WHAT in ("big", "folder", "soak") else 240), "80" if WHAT == "orphan" else "20"],
-                       stdout=open("/tmp/hafs-watchdog.log", "a"), stderr=subprocess.STDOUT)
+dog = isolated.watchdog(900 if WHAT in ("big", "folder", "soak") else 240, 80 if WHAT == "orphan" else 20)
 signal.signal(signal.SIGTERM, lambda *_: sys.exit("시간 제한으로 멈춤")) # 멈춰도 아래 뒷정리는 한다.
-if mounted(): dog.terminate(); sys.exit("이미 마운트되어 있어 시험하지 않음")
 log = open(LOG, "w")
 start = time.time()
 server = subprocess.Popen([HAFS, "start", "--serial", SERIAL, "--test-folder", FOLDER] + ([] if VISIBLE else ["--hidden"]),
@@ -277,6 +285,7 @@ finally:
     if mounted(): print("뒷정리: 강제로 꺼냄", hafs("stop", "--force"))
     dog.terminate()
     if "cut" not in WHAT: shell(f"[ -e {ROOT}/.hafs-test ] && rm -r {ROOT}")
+    isolated.remove()
     subprocess.run(["/bin/rm", "-r", WORK]) # 이 시험이 방금 만든 임시 폴더
 print(f"\n통과 {passed}, 실패 {failed}. 기록: {LOG}")
 if failed: print(open(LOG).read()[-3000:])

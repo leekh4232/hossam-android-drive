@@ -4,9 +4,10 @@
 사용법: python3 -I tests/nfs_direct.py <기기 번호> [hafs 실행 파일]
 기기에는 새로 만드는 시험 폴더 하나만 쓰고, 끝나면 그 폴더의 시험 파일을 지운다.
 """
-import os, re, shutil, struct, subprocess, sys, tempfile, time, unicodedata
+import os, re, struct, subprocess, sys, time, unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import isolated
 from nfs_client import *
 
 SERIAL = sys.argv[1]
@@ -15,8 +16,6 @@ HAFS = sys.argv[2] if len(sys.argv) > 2 else os.path.join(HERE, "../.build/relea
 ADB = os.path.expanduser("~/Library/Android/sdk/platform-tools/adb")
 FOLDER = "hafs-direct"
 ROOT = f"/sdcard/{FOLDER}"
-# 설치해 쓰고 있는 앱과 통로를 나누지 않게 한다. 나누면 끝의 `hafs stop`이 그 앱에 연결된 기기를 꺼낸다.
-HOME = tempfile.mkdtemp(prefix="hafs-", dir="/tmp"); os.environ["CFFIXED_USER_HOME"] = HOME
 passed = failed = 0
 
 
@@ -152,7 +151,7 @@ try:
     check("기기에 임시 파일이 남지 않음", not shell(f"find {ROOT} -name '.hafs-*.part'").strip())
 finally:
     if server.poll() is None: server.kill()
-    shutil.rmtree(HOME) # 이 시험이 방금 만든 임시 홈
+    isolated.remove()
     shell(f"[ -e {ROOT}/.hafs-test ] && rm -r {ROOT}")
 print(f"\n통과 {passed}, 실패 {failed}. 서버 기록: /tmp/hafs-direct.log")
 sys.exit(failed > 0)

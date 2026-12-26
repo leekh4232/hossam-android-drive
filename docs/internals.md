@@ -197,7 +197,7 @@ Finder의 복사 완료는 맥의 임시 보관이 끝났다는 뜻임. 기기 �
 
 ## 시험 스크립트
 
-이름이 `hafs-test`인 AVD가 필요함. 마운트하는 시험은 한 번에 하나만 돌림. 시험은 기기 번호를 정해 연결하므로 꽂혀 있는 기기에는 붙지 않음. `access.py`와 `window.py`는 에뮬레이터의 `/sdcard` 전체에 연결함. `app.py`와 `window.py`는 `build.sh`로 만든 앱을 쓰므로 먼저 만들어야 함
+이름이 `hafs-test`인 AVD가 필요함. 마운트하는 시험은 한 번에 하나만 돌림. 시험은 기기 번호를 정해 연결하므로 꽂혀 있는 기기에는 붙지 않음. 홈 폴더도 따로 써서(`isolated.py`, `window.py`는 스스로) 설치한 앱이 켜져 있어도 그 연결과 설정을 건드리지 않음. `access.py`와 `window.py`는 에뮬레이터의 `/sdcard` 전체에 연결함. `app.py`와 `window.py`는 `build.sh`로 만든 앱을, 나머지는 `swift build -c release`로 만든 실행 파일을 쓰므로 먼저 만들어야 함
 
 ```sh
 tests/emulator.sh                                  # 포트 5584로 켜기
