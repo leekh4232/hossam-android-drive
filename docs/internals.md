@@ -97,7 +97,10 @@ hafs restore 1798193171123-fb034206
 hafs empty --confirm
 ```
 
-- 같은 이름: `--overwrite` 없이는 실패
+- 같은 이름: `--overwrite` 없이는 실패. 한 번에 옮길 것끼리 이름이 같으면(대소문자 무시) `--overwrite`가 있어도 시작 전에 거절
+- 폴더와 그 안의 것을 함께 삭제: 폴더 하나로 처리
+- 틀린 옵션과 쓰지 않는 인자: 종료 코드 2로 거절
+- 전송 중 Ctrl-C: 맥과 기기의 임시 파일을 치우고 종료 코드 130으로 끝남
 - 삭제: `--confirm` 없이는 대상과 파일 수만 알리고 멈춤
 - `--test-folder <이름>`: 그 시험 폴더 안에서만 동작
 
@@ -108,6 +111,7 @@ AI 프로그램이 `hafs mcp`를 실행하고 표준 입출력으로 대화함. 
 - 삭제와 덮어쓰기: 앱 창에서 사람이 단추를 눌러야 실행, 5분 동안 답이 없으면 거절
 - 앱이 꺼져 있을 때: 보기, 넣기, 가져오기는 되고 삭제와 덮어쓰기는 거절
 - 보관함 비우기: AI 도구 없음
+- AI 제어를 껐을 때: 모든 도구가 꺼져 있다는 것과 켜는 법만 답함
 
 셸을 쓸 수 있는 AI가 `hafs rm --confirm`이나 `adb`를 직접 실행하면 이 확인을 거치지 않음
 
@@ -180,7 +184,10 @@ Finder의 복사 완료는 맥의 임시 보관이 끝났다는 뜻임. 기기 �
 - 맥의 공간: 500MB를 남기고 더 받지 않음. Finder에는 공간 부족으로 답하고 앱에 까닭 표시
 - 열린 파일 수: 임시 파일은 읽고 쓸 때만 열어, 파일이 1만 개여도 macOS의 기본 한도(256개)에 닿지 않음
 - 실패: 3번까지 다시 보낸 뒤 앱의 「전송」에 까닭 표시
-- 기기가 받지 않는 문자: `" * : < > ? \ |`와 제어 문자가 든 이름은 처음부터 오류. 까닭은 기록에만 남고 Finder에는 일반 오류로 표시
+- 기기가 받지 않는 문자: `" * : < > ? \ |`와 제어 문자가 든 이름은 처음부터 오류. Finder에는 일반 오류로 보이므로 앱이 까닭을 알림. 너무 긴 이름과 바로 가기도 같음
+- 편집기의 임시 파일(`.문서.txt.swp` 등): 거절하지만 알리지 않음. 만들지 못해도 문서는 저장됨
+- 가져온 파일의 사본: 다 읽으면 5초, 읽다 만 것은 120초 뒤에 삭제. 모두 합쳐 1GB를 넘으면 쓰지 않는 오래된 것부터 삭제
+- 다시 온 요청: 연결이 다시 이어져 macOS가 같은 번호로 또 보낸 요청에는 앞의 답을 그대로 줌. 답이 늦어 새 번호로 다시 물으면(4초부터 30초 사이) 끝난 작업의 결과를 주되, 그 결과가 지금도 맞을 때만 줌
 - 맥 전용 파일: `.DS_Store`, `._*`, `.apdisk`는 맥에만 보관
 - 한글 이름: 자모를 합친 모양으로 저장, 자모가 나뉜 이름과 같은 파일로 처리
 - 거절하는 이름의 오류: 「권한 없음」으로 답하면 Finder가 맥 관리자 암호를 물어 「잘못된 값」으로 응답
@@ -215,16 +222,17 @@ Finder의 복사 완료는 맥의 임시 보관이 끝났다는 뜻임. 기기 �
 
 ## 시험 스크립트
 
-이름이 `hafs-test`인 AVD가 필요함. 마운트하는 시험은 한 번에 하나만 돌림. 시험은 기기 번호를 정해 연결하므로 꽂혀 있는 기기에는 붙지 않음. 홈 폴더도 따로 써서(`isolated.py`, `window.py`는 스스로) 설치한 앱이 켜져 있어도 그 연결과 설정을 건드리지 않음. `access.py`와 `window.py`는 에뮬레이터의 `/sdcard` 전체에 연결함. `app.py`와 `window.py`는 `build.sh`로 만든 앱을, 나머지는 `swift build -c release`로 만든 실행 파일을 쓰므로 먼저 만들어야 함
+이름이 `hafs-test`인 AVD가 필요함. 마운트하는 시험은 한 번에 하나만 돌림. 시험은 기기 번호를 정해 연결하므로 꽂혀 있는 기기에는 붙지 않음. 홈 폴더도 따로 써서(`isolated.py`, `window.py`는 스스로) 설치한 앱이 켜져 있어도 그 연결과 설정을 건드리지 않음. `access.py`와 `window.py`는 에뮬레이터의 `/sdcard` 전체에 연결함. `window.py`와 앱의 연결로 하는 `commands.py`, `access.py`는 `build.sh`로 만든 앱을 쓰고, `app.py`는 같은 소스로 창을 화면에 올리지 않는 시험용 앱을 스스로 만듦(`quiet.py`). 화면에 창을 띄우는 것은 `window.py`와 Finder를 쓰는 시험뿐임. 나머지는 `swift build -c release`로 만든 실행 파일을 쓰므로 먼저 만들어야 함
 
 ```sh
 tests/emulator.sh                                  # 포트 5584로 켜기
 python3 -I tests/nfs_direct.py emulator-5584       # 마운트 없이 서버 확인
 python3 -I tests/commands.py emulator-5584         # 명령줄과 MCP
 python3 -I tests/commands.py emulator-5584 app     # 같은 시험을 앱의 연결로
-python3 -I tests/app.py emulator-5584 light        # 앱의 흐름과 단추
+python3 -I tests/app.py emulator-5584 light        # 앱의 흐름과 단추. 도중에 기기 연결을 끊으므로 다른 시험과 함께 돌리지 않음
+python3 -I tests/quiet.py /tmp/screens             # 창의 모든 상태를 밝게, 어둡게 그림으로 뽑기. 기기 없이
 python3 -I tests/window.py emulator-5584 docs/app # 창, 메뉴 막대, 저장 상태. 문서의 창 그림도 새로 만듦
-python3 -I tests/loss.py emulator-5584             # 파일을 잃을 수 있는 상황. 기기를 채우는 phone_full은 이름을 적을 때만
+python3 -I tests/loss.py emulator-5584             # 파일을 잃을 수 있는 상황과 고친 결함. 기기를 채우는 phone_full은 이름을 적을 때만
 python3 -I tests/access.py emulator-5584 nfs        # 시스템 파일 막기. 그 밖에 commands, app, mounted
 python3 -I tests/mounted.py emulator-5584 basic    # 마운트, 그 밖에 finder, big, folder, many, cut, crash 등
 ```
