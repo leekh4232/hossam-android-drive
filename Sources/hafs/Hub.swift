@@ -85,7 +85,8 @@ struct Snapshot: Codable, Equatable {
     var doubtful: Int?    // 복사가 끝나기 전이었을 수 있어 이어서 보내지 않는 파일
     var stuck: Int?       // 임시 폴더에 남아 있는 파일. 옮기지 못했거나 0.1.4까지의 앱이 남긴 것
     var resending = false // 맥에 남긴 파일을 이어서 보내는 중. 남은 파일은 progress에도 들어 있다.
-    var refused: String?  // 숨은 이름이라 넣지 않은 항목
+    var refused: String?  // 받지 않아 넣지 않은 항목
+    var refusedReason: Refused.Reason?
     var folder: FolderResult?
     var trash: [Trash.Batch] = []
     var approvals: [Approval] = []
@@ -135,6 +136,22 @@ struct Snapshot: Codable, Equatable {
     }
 }
 
+/// 기기가 받지 않아 볼륨에 만들지 않은 항목. Finder는 까닭 없이 오류만 보이므로 앱이 알린다.
+struct Refused: Equatable {
+    enum Reason: String, Codable {
+        case hidden, link, characters, length
+        var note: String {
+            switch self {
+            case .hidden: "숨은 항목이라"
+            case .link: "바로 가기라"
+            case .characters: "이름에 받지 않는 문자가 있어"
+            case .length: "이름이 너무 길어"
+            }
+        }
+    }
+    let name: String, reason: Reason
+}
+
 extension Snapshot {
     /// 사용자가 직접 확인해야 하는 파일. 앱의 알림과 `hafs status`가 같은 말을 쓴다.
     var checkLines: [String] {
@@ -172,7 +189,7 @@ final class Hub {
     private var checked: (at: Date, doubtful: Int, stuck: Int) = (.distantPast, 0, 0)
     private var resending: [Transfer] = []
     private var stopResending = false
-    private var refused: String?
+    private var refused: Refused?
     private var folder: FolderResult?
     private var pushingFolder = false
     private var trash: [Trash.Batch] = []
@@ -219,9 +236,9 @@ final class Hub {
     func clearFolder() { lock.sync { folder = nil } }
     func clearRefused() { lock.sync { refused = nil } }
 
-    private func refuse(_ name: String) {
-        guard lock.sync({ defer { refused = name }; return refused != name }) else { return } // 여러 번 거절해도 한 번만 적는다.
-        note("나", "숨은 항목이라 넣지 않음: \(name)")
+    private func refuse(_ item: Refused) {
+        guard lock.sync({ defer { refused = item }; return refused != item }) else { return } // 여러 번 거절해도 한 번만 적는다.
+        note("나", "\(item.reason.note) 넣지 않음: \(item.name)")
     }
 
     // MARK: 기기 찾기
@@ -572,7 +589,7 @@ final class Hub {
     func snapshot() -> Snapshot {
         lock.sync {
             if checked.at.timeIntervalSinceNow < -5 { checked = (Date(), Unsent.doubtful, Staging.count(except: session?.store.session)) } // 사용자가 Finder에서 정리하면 알림도 사라진다.
-            var now = Snapshot(problem: problem ?? recovered, unsent: unsent, doubtful: checked.doubtful, stuck: checked.stuck, resending: !resending.isEmpty, refused: refused, folder: folder, trash: trash, approvals: approvals.map(\.approval), activity: activity, settings: settings)
+            var now = Snapshot(problem: problem ?? recovered, unsent: unsent, doubtful: checked.doubtful, stuck: checked.stuck, resending: !resending.isEmpty, refused: refused?.name, refusedReason: refused?.reason, folder: folder, trash: trash, approvals: approvals.map(\.approval), activity: activity, settings: settings)
             if let session {
                 now.phase = ejecting ? .ejecting : session.isStalled ? .stalled : .connected
                 (now.serial, now.device, now.root) = (session.adb.serial, deviceName, session.root)

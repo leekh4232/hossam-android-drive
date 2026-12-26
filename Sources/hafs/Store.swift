@@ -206,8 +206,8 @@ final class Store {
     private var recent: [Transfer] = []
     /// 묶음을 모두 저장했을 때 파일 수와 함께 부른다.
     var onSaved: (Int) -> Void = { _ in }
-    /// 숨은 이름이라 만들지 않았을 때 그 이름과 함께 부른다.
-    var onRefused: (String) -> Void = { _ in }
+    /// 받지 않는 항목이라 만들지 않았을 때 부른다.
+    var onRefused: (Refused) -> Void = { _ in }
     /// 기기에서 같은 이름의 다른 종류가 생겨, 보내기 전인 파일을 맥에 남겼을 때 부른다.
     var onKept: (Kept) -> Void = { _ in }
     /// 맥의 공간이 모자라 볼륨에 쓰지 못했을 때 부른다.
@@ -253,11 +253,33 @@ final class Store {
         return name
     }
 
-    /// 새로 만들 이름을 확인한다. 받지 않는 문자나 길이로 거절하면 Finder가 만들다 만 폴더를 치우므로 그 묶음에 적어 둔다.
+    /// 거절하면 Finder가 만들다 만 폴더를 치우므로 그 묶음에 적어 두고, 까닭을 알린다. Finder에는 오류 번호만 나온다.
+    private func refuse(_ dir: Node, _ name: String, _ reason: Refused.Reason) {
+        lock.sync { dir.copyRun?.refuse() }
+        onRefused(Refused(name: name, reason: reason))
+    }
+
+    /// 새로 만들 이름을 확인한다.
     private func newName(_ name: String, in dir: Node) throws -> String {
         do { return try Self.validName(name) } catch {
-            lock.sync { dir.copyRun?.refuse() }
+            refuse(dir, name, error as? NFSStatus == .nametoolong ? .length : .characters)
             throw error
+        }
+    }
+
+    /// 바로 가기와 특수 파일. 안드로이드 공유 저장소에는 만들 수 없다.
+    func refuseLink(_ dir: Node, _ name: String) -> NFSStatus {
+        refuse(dir, name, .link)
+        return .notsupp
+    }
+
+    /// 볼륨의 문서를 연 편집기가 옆에 만드는 임시 파일(.문서.txt.swp, .~lock.문서.odt#). 만들지 못해도 편집은 되므로 사용자에게 알리지 않는다.
+    private func isHelper(_ name: String, in dir: Node) -> Bool {
+        let rest = String(name.drop { ".~".contains($0) }), locked = rest.hasPrefix("lock.") ? String(rest.dropFirst(5)) : rest
+        return lock.sync {
+            dir.copyRun?.continues != true && dir.children?.values.contains {
+                !$0.isDirectory && !$0.localOnly && (rest == "#" + $0.name || rest.hasPrefix($0.name + ".") || locked == $0.name + "#")
+            } == true
         }
     }
 
@@ -265,10 +287,7 @@ final class Store {
         let path = lock.sync { self.path(dir) + "/" + name }
         guard Access.allows(path) else {
             hafs.log("시스템 파일이나 앱 내부 파일의 이름이라 거절함: \(path)")
-            if !Self.systemNames.contains(name) {
-                lock.sync { dir.copyRun?.refuse() }
-                onRefused(name)
-            }
+            if !Self.systemNames.contains(name), !isHelper(name, in: dir) { refuse(dir, name, .hidden) }
             // 만들지 않고 성공으로 답하면, Finder의 「옮기기」가 하나뿐인 원본을 지운다. acces면 Finder가 관리자 암호를 묻는다.
             throw NFSStatus.inval
         }
@@ -661,8 +680,8 @@ final class Store {
                     try phone {
                         // 숨은 항목이 든 폴더는 비어 보여도 대신하지 않는다.
                         if let emptyFolder { do { try adb.shell("rmdir -- \"$1\"", [emptyFolder]) } catch { throw NFSStatus.notempty } }
-                        if node.isDirectory && target == nil && lock.sync({ to.child(newName) === node }) {
-                            // 대소문자만 바꾸는 폴더는 목적지가 자기 자신이라 다른 이름을 거친다.
+                        if target == nil && lock.sync({ to.child(newName) === node }) {
+                            // 대소문자만 바꾸면 목적지가 자기 자신이라 다른 이름을 거친다.
                             try adb.shell(#"mv -- "$1" "$2" && { mv -- "$2" "$3" || { mv -- "$2" "$1"; false; }; }"#, [source, "\(source).hafs-\(randomHex(4))", destination])
                         } else {
                             try adb.move(source, to: destination, replacing: !node.isDirectory && lock.sync { to.child(newName) != nil })

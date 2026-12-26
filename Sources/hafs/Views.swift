@@ -34,7 +34,7 @@ struct MainView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     if let problem = model.now.problem { ProblemNotice(model: model, text: problem) }
-                    if let name = model.now.refused { RefusedNotice(model: model, name: name) }
+                    if let name = model.now.refused { RefusedNotice(model: model, item: Refused(name: name, reason: model.now.refusedReason ?? .hidden)) }
                     if let result = model.now.folder { FolderNotice(model: model, result: result) }
                     switch model.tab {
                     case .device: DevicePanel(model: model)
@@ -238,12 +238,32 @@ private struct ProblemNotice: View {
 /// Finder가 복사하는지 옮기는지 볼륨은 알 수 없다. 숨은 항목만 몰래 빼면 옮길 때 원본이 지워지므로 거절하고 까닭을 알린다.
 private struct RefusedNotice: View {
     @ObservedObject var model: AppModel
-    let name: String
+    let item: Refused
     var body: some View {
-        Notice(kind: .plain, title: "숨은 항목이 있어 다 넣지 못했습니다",
-               text: "「\(name)」처럼 점으로 시작하는 항목과 맨 위의 Android 폴더는 넣을 수 없습니다. 이런 항목이 든 폴더를 Finder로 넣으면 폴더 전체가 멈춥니다. 원본은 맥에 그대로 있습니다. 숨은 항목만 빼고 복사하려면 「폴더 넣기」를 누르세요.") {
+        let skips = item.reason == .hidden || item.reason == .link // 「폴더 넣기」가 빼고 넣어 주는 것
+        Notice(kind: .plain, title: "\(title) 다 넣지 못했습니다",
+               text: "\(detail) 이런 항목이 든 폴더를 Finder로 넣으면 폴더 전체가 멈춥니다. 원본은 맥에 그대로 있습니다. \(skips ? "이런 항목만 빼고 복사하려면 「폴더 넣기」를 누르세요." : "맥에서 이름을 바꾼 뒤 다시 넣으세요.")") {
             Button("닫기") { model.act { $0.clearRefused() } }.buttonStyle(Push())
-            FolderButton(model: model, kind: .primary)
+            if skips { FolderButton(model: model, kind: .primary) }
+        }
+    }
+
+    private var title: String {
+        switch item.reason {
+        case .hidden: "숨은 항목이 있어"
+        case .link: "바로 가기가 있어"
+        case .characters: "이름에 쓸 수 없는 문자가 있어"
+        case .length: "이름이 너무 길어"
+        }
+    }
+
+    private var detail: String {
+        let name = item.name.count > 60 ? item.name.prefix(60) + "…" : item.name
+        return switch item.reason {
+        case .hidden: "「\(name)」처럼 점으로 시작하는 항목과 맨 위의 Android 폴더는 넣을 수 없습니다."
+        case .link: "「\(name)」 같은 바로 가기(심볼릭 링크)는 안드로이드의 공용 저장 공간에 둘 수 없습니다."
+        case .characters: "「\(name)」에 기기가 받지 않는 문자가 있습니다. \" * : < > ? \\ |와 Finder에 /로 보이는 문자는 쓸 수 없습니다."
+        case .length: "「\(name)」의 이름이 기기의 한도인 255바이트(한글만 쓰면 85자)를 넘습니다."
         }
     }
 }

@@ -331,6 +331,8 @@ final class NFSServer {
             let created = try store.create(node, name, exclusive: mode != 0)
             try apply(wanted, to: created)
             out.bool(true); out.opaque(handle(created)); present(created, &out); change(node, &out)
+        case 10, 11: // SYMLINK, MKNOD
+            throw try store.refuseLink(node, input.name())
         case 9: // MKDIR
             let created = try store.mkdir(node, input.name())
             out.bool(true); out.opaque(handle(created)); present(created, &out); change(node, &out)
