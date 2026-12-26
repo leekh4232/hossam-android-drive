@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""앱의 흐름 시험. 자동 연결, 보관함, AI 삭제 확인, 전송 중 끊김과 이어서 보내기, 꺼낸 뒤 다시 꽂기를 본다.
+"""앱의 흐름 시험. 자동 연결, 보관함, AI 삭제 확인, 전송 중 끊김과 이어서 보내기, 꺼낸 뒤 다시 꽂기, 볼륨을 쓰는 중에 끝내기를 본다.
 
 사용법: python3 -I tests/app.py <기기 번호> <light|dark>
 먼저 build.sh로 앱을 만든다. 앱은 정한 기기와 시험 폴더에만 연결하고 Finder 창을 열지 않는다. 창 그림은 window.py가 찍는다.
 """
-import glob, json, os, plistlib, signal, subprocess, sys, tempfile, time
+import glob, hashlib, json, os, plistlib, signal, subprocess, sys, tempfile, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import isolated
@@ -128,9 +128,24 @@ def transfer():
     quit()
 
 
-dog = isolated.watchdog(240)
+def busy_quit():
+    """다른 프로그램이 볼륨의 파일을 연 채 앱이 끝나도(로그아웃 등) 보내던 파일을 잃지 않는다."""
+    start("전송")
+    sh("/bin/cp", file("열어 둔 글.txt", b"open"), POINT); wait(lambda: "열어 둔" in shell(f"ls {ROOT}"))
+    reader = subprocess.Popen(["/usr/bin/tail", "-f", f"{POINT}/열어 둔 글.txt"], stdout=subprocess.DEVNULL); time.sleep(1)
+    data = os.urandom(1 << 22) * 75
+    sh("/bin/cp", file("끝낼 때 보내던 파일.bin", data), POINT)
+    app.send_signal(signal.SIGTERM)
+    try: check("열린 파일이 있어도 끝남", app.wait(60) == 0 and not mounted())
+    finally: reader.kill(); reader.wait()
+    left = glob.glob(f"{HOME}/hafs/unsent/*/*.bin") # 한글 이름은 자모가 나뉘어 읽힌다.
+    saved = hashlib.sha256(data).hexdigest() in shell(f"sha256sum {ROOT}/끝낼*")
+    check("보내던 파일이 기기나 unsent에 온전히 있음", saved or (left and open(left[0], "rb").read() == data), shell(f"ls -la {ROOT}"))
+
+
+dog = isolated.watchdog(300)
 open(f"{WORK}/press.swift", "w").write(PRESS); sh("/usr/bin/swiftc", f"{WORK}/press.swift", "-o", f"{WORK}/press")
-try: device(); ai(); transfer()
+try: device(); ai(); transfer(); busy_quit()
 finally:
     if app and app.poll() is None: app.terminate(); app.wait(30)
     if mounted(): hafs("stop", "--force")

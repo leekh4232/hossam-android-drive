@@ -107,7 +107,7 @@ try:
     st2, h = c.create(root, "._x"); c.write(h, 0, b"mac", 2)
     check("맥 전용 파일 만들기", st == st2 == 0 and c.readfile(h, 0, 9)[1] == b"mac")
     check(".Trashes 거절", c.mkdir(root, ".Trashes") == INVAL)
-    time.sleep(3)
+    time.sleep(5.5); check("목록을 새로 읽어도 맥 전용 파일이 남음", c.list(root)[0] == 0 and c.lookup(root, "._x")[0] == 0 and c.readfile(h, 0, 9)[1] == b"mac")
     check("맥 전용 파일이 기기에 없음", not shell(f"ls -a {ROOT} | grep -E 'DS_Store|^[.]_'").strip())
 
     check("새 폴더", c.mkdir(root, "폴더") == 0 and c.mkdir(root, "폴더") == EXIST)

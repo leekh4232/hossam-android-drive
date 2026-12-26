@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """실제로 마운트해서 하는 시험. 감시 프로세스(watchdog.sh)를 함께 켠다.
 
-사용법: python3 -I tests/mounted.py <기기 번호> <basic|big|folder|cut|crash|orphan|guard|freeze|replug|finder|finder-cut|soak> [크기 MB, soak는 초] [--visible]
+사용법: python3 -I tests/mounted.py <기기 번호> <basic|big|folder|many|cut|crash|orphan|guard|freeze|replug|finder|finder-cut|soak> [크기 MB, soak는 초] [--visible]
 기기에는 새로 만드는 시험 폴더만 쓴다. cut과 freeze는 에뮬레이터를 끄거나 멈추므로 에뮬레이터에서만 돈다.
 """
 import glob, hashlib, os, re, signal, subprocess, sys, tempfile, threading, time, unicodedata
@@ -129,6 +129,17 @@ def folder():
     start = time.time(); ok = saved(600)
     check("2천 개 기기 저장", ok and int(shell(f"ls {ROOT}/back | wc -l")) == 2000, f"{time.time() - start:.1f}초")
     code, out, took = run("/bin/rm", "-r", f"{POINT}/many", timeout=600); check("2천 개 삭제", code == 0, f"{took:.1f}초 {out[:200]}")
+
+
+def many():
+    """앱이 한꺼번에 열 수 있는 파일보다 훨씬 많은 1만 개. 몇 개라도 빠지거나 비면 안 된다."""
+    count = 10_000; want = sorted(f"{i}\n".encode() for i in range(count))
+    contents = lambda d: sorted(open(f"{d}/{n}", "rb").read() for n in os.listdir(d))
+    shell(f"mkdir {ROOT}/many; cd {ROOT}/many; for k in 0 1 2 3 4 5 6 7; do for i in $(seq $k 8 {count - 1}); do echo $i > \"파일 $i.txt\"; done & done; wait", timeout=600)
+    code, out, took = run("/bin/cp", "-R", f"{POINT}/many", WORK, timeout=400); check("1만 개 가져오기", code == 0 and contents(f"{WORK}/many") == want, f"{took:.1f}초 {out[:200]}")
+    code, out, took = run("/bin/cp", "-R", f"{WORK}/many", f"{POINT}/back", timeout=400); check("1만 개 넣기(맥 보관)", code == 0, f"{took:.1f}초 {out[:200]}")
+    start = time.time(); ok = saved(600)
+    check("1만 개 기기 저장", ok and shell(f"cd {ROOT}/back; cat * | sort -n | sha256sum").split()[0].decode() == hashlib.sha256(b"".join(sorted(want, key=int))).hexdigest(), f"{time.time() - start:.1f}초")
 
 
 class Poke:
@@ -266,7 +277,7 @@ def orphan():
     interrupted(both, 90)
 
 
-dog = isolated.watchdog(900 if WHAT in ("big", "folder", "soak") else 240, 80 if WHAT == "orphan" else 20)
+dog = isolated.watchdog(1800 if WHAT == "many" else 900 if WHAT in ("big", "folder", "soak") else 240, 80 if WHAT == "orphan" else 20)
 signal.signal(signal.SIGTERM, lambda *_: sys.exit("시간 제한으로 멈춤")) # 멈춰도 아래 뒷정리는 한다.
 log = open(LOG, "w")
 start = time.time()
@@ -278,7 +289,7 @@ try:
     if mounted():
         time.sleep(0.5)
         globals()[WHAT.replace("-", "_")]()
-        if WHAT in ("basic", "big", "folder", "finder", "soak"):
+        if WHAT in ("basic", "big", "folder", "many", "finder", "soak"):
             out = hafs("stop"); check("정상 종료", "볼륨을 꺼냈습니다" in out and not mounted(), out if mounted() else "")
             check("임시 파일이 기기에 없음", not shell(f"find {ROOT} -name '.hafs-*.part'").strip())
 finally:
