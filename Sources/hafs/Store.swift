@@ -32,6 +32,19 @@ final class Staged {
     init(_ file: LocalFile) { self.file = file }
 }
 
+/// 볼륨으로 잇달아 만든 폴더의 묶음. Finder가 폴더 하나를 복사할 때 만드는 것들이다.
+/// 거절된 복사를 Finder가 치우는 것인지, 사용자가 지우는 것인지 가리는 데만 쓴다. 가릴 수 없으면 사용자가 지운 것으로 본다.
+final class CopyRun {
+    private var lastChange = Date()
+    private var refusedAt = Date.distantPast
+
+    /// 사람이 새 폴더를 만들고 그 안에 복사를 시작하는 사이보다 짧게 둔다.
+    var continues: Bool { lastChange.timeIntervalSinceNow > -2 }
+    var wasRefused: Bool { refusedAt.timeIntervalSinceNow > -30 }
+    func changed() { lastChange = Date() }
+    func refuse() { if continues { refusedAt = Date() } }
+}
+
 final class Node {
     let id: UInt64
     var name: String         // 기기에 있는 그대로의 이름
@@ -52,6 +65,7 @@ final class Node {
     var lifetime: TimeInterval = 5
     var changes = 0
     var changedAt = Date.distantPast // 맥 쪽에서 마지막으로 바꾼 때
+    var copyRun: CopyRun?            // 볼륨으로 만든 폴더일 때만 있다.
 
     init(id: UInt64, name: String, parent: Node?, isDirectory: Bool) {
         self.id = id; self.name = name; self.parent = parent; self.isDirectory = isDirectory
@@ -205,7 +219,10 @@ final class Store {
         let path = lock.sync { self.path(dir) + "/" + name }
         guard Access.allows(path) else {
             hafs.log("시스템 파일이나 앱 내부 파일의 이름이라 거절함: \(path)")
-            if !Self.systemNames.contains(name) { onRefused(name) }
+            if !Self.systemNames.contains(name) {
+                lock.sync { dir.copyRun?.refuse() }
+                onRefused(name)
+            }
             // 만들지 않고 성공으로 답하면, Finder의 「옮기기」가 하나뿐인 원본을 지운다. acces면 Finder가 관리자 암호를 묻는다.
             throw NFSStatus.inval
         }
@@ -398,6 +415,7 @@ final class Store {
                 staged.attempts = 0; staged.failure = nil
                 node.mtime = Date()
                 node.download = nil
+                if !node.localOnly { node.parent.copyRun?.changed() } // .DS_Store는 사용자가 만든 폴더에도 Finder가 아무 때나 쓴다.
                 return true
             }
             if done { return }
@@ -467,9 +485,10 @@ final class Store {
         try load(dir)
         return try jobs.run("mkdir \(dir.id) \(name)") { [self] in
             try phoneLock.sync {
-                let path = try lock.sync { () -> String in
+                let (path, run) = try lock.sync { () -> (String, CopyRun) in
                     if dir.child(name) != nil { throw NFSStatus.exist }
-                    return self.path(dir) + "/" + name
+                    let run = dir.copyRun.flatMap { $0.continues ? $0 : nil } ?? CopyRun()
+                    return (self.path(dir) + "/" + name, run)
                 }
                 try phone { try adb.shell("mkdir -- \"$1\"", [path]) }
                 return lock.sync {
@@ -477,6 +496,8 @@ final class Store {
                     node.onPhone = true
                     node.children = [:]
                     node.loadedAt = Date()
+                    node.copyRun = run
+                    run.changed()
                     return node
                 }
             }
@@ -500,8 +521,8 @@ final class Store {
                     return node.onPhone ? self.path(node) : nil
                 }
                 if let path {
-                    let original = lock.sync { node.deletedName.map { self.path(node.parent) + "/" + $0 } }
-                    try phone { try directory ? trash.takeEmptied(path) : trash.take(path, original: original) }
+                    let (original, leftover) = lock.sync { (node.deletedName.map { self.path(node.parent) + "/" + $0 }, node.copyRun?.wasRefused == true) }
+                    try phone { try directory ? trash.takeEmptied(path, leftover: leftover) : trash.take(path, original: original) }
                 }
                 lock.sync { forget(node) }
             }
@@ -548,6 +569,7 @@ final class Store {
                     node.name = newName
                     node.onPhone = node.onPhone || (replaced && source == nil)
                     node.localOnly = Self.isJunk(newName)
+                    node.copyRun = nil // 이름을 바꾸거나 옮긴 폴더는 사용자의 것으로 본다.
                     to.add(node)
                 }
             }

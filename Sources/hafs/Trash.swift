@@ -47,9 +47,11 @@ final class Trash {
 
     /// Finder는 폴더 안을 먼저 지우고 폴더를 지운다. 되돌릴 수 있게 빈 폴더의 자리를 남기고,
     /// Finder가 모르는 숨은 항목이 남아 있으면 그 자리로 함께 옮긴다. 보이는 파일이 있으면 지우지 않는다.
-    func takeEmptied(_ path: String) throws {
+    /// `leftover`는 거절된 복사가 만든 폴더다. 정말 비어 있을 때만 자리를 남기지 않고 치운다.
+    func takeEmptied(_ path: String, leftover: Bool) throws {
         try adb.shell("""
         rm -f -- "$1"/\(Store.ownPrefix)*.part
+        \(leftover ? "rmdir -- \"$1\" 2>/dev/null && exit 0" : "")
         mkdir -p -- "$2" && touch -- "$3"/.nomedia || exit 1
         rmdir -- "$1" 2>/dev/null && exit 0
         for item in "$1"/*; do

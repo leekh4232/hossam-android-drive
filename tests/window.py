@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """창, 메뉴 막대, 저장 상태, 숨은 항목 거절을 보고, 문서에 쓰는 앱 화면 그림을 만든다.
 
-사용법: python3 -I tests/window.py <에뮬레이터 번호> [창 그림을 둘 폴더] [names|screens|tray|folder|folder-light ...]
+사용법: python3 -I tests/window.py <에뮬레이터 번호> [창 그림을 둘 폴더] [names|screens|tray|refused|folder|folder-light ...]
 먼저 build.sh로 앱을 만든다. 그림에 시험 폴더 문구가 없도록 에뮬레이터의 /sdcard 전체에 연결하므로 에뮬레이터만 받는다.
 번들 ID를 바꾼 사본과 따로 둔 홈 폴더를 써서, 설치해 쓰고 있는 앱과 그 설정을 건드리지 않는다. 창 그림은 우리 창 하나만 찍는다.
 """
@@ -10,7 +10,7 @@ import glob, hashlib, json, os, plistlib, signal, subprocess, sys, tempfile, tim
 SERIAL = sys.argv[1]
 if not SERIAL.startswith("emulator-"): sys.exit("에뮬레이터에서만 시험합니다.")
 SHOTS = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else None
-PARTS = sys.argv[3:] or ["names", "screens", "tray", "folder"]
+PARTS = sys.argv[3:] or ["names", "screens", "tray", "refused", "folder"]
 HERE = os.path.dirname(os.path.abspath(__file__))
 NAME, VERSION, DEVICE = "Hossam Android Drive", "0.1.1", "예시 태블릿"
 BUILT = os.path.abspath(f"{HERE}/../dist/{NAME}.app")
@@ -242,6 +242,28 @@ def hidden():
     check("기기에 숨은 항목 없음", not shell(f"find {ROOT} -name .git").strip())
 
 
+def refused():
+    """거절된 복사가 만든 폴더는 흔적 없이 치우고, 원래 있던 것과 사용자가 만든 폴더는 그대로 두거나 보관함에 남긴다."""
+    global pid
+    source = f"{WORK}/거절 시험"; os.makedirs(f"{source}/1강/깊은 곳"); open(f"{source}/1강/깊은 곳/.숨은 메모", "w").write("원본")
+    def finder(command): return subprocess.run(["/usr/bin/osascript", "-e", f'with timeout of 30 seconds\ntell application "Finder" to {command}\nend timeout'], capture_output=True, text=True, timeout=40)
+    def item(path): return f'(POSIX file "{path}" as alias)'
+    def trash(): return [batch["title"] for batch in json.loads(hafs("trash", "--json", "--serial", SERIAL))] # 앱 화면의 목록은 빈 폴더만 지우면 새로 읽지 않는다.
+    def gone(name): return wait(lambda: name not in shell(f"ls {ROOT}").split("\n"), 5)
+    prepare(sawTrashNotice=True); pid = 0; pid = launch("user")
+    check("내 에뮬레이터에 연결", wait(lambda: state()["phase"] == "connected") and state()["serial"] == SERIAL, state())
+    shell(f"mkdir -p {ROOT}/원래/빈것 && echo 원래 > {ROOT}/원래/원래.txt"); time.sleep(6) # 맥이 새 목록을 읽게 한다.
+    out = finder(f"duplicate {item(source)} to {item(POINT + '/원래')}")
+    check("Finder 복사가 거절됨", out.returncode != 0 and state().get("refused") == ".숨은 메모", (out.stdout + out.stderr, state().get("refused")))
+    check("만들다 만 폴더가 남지 않음", wait(lambda: sorted(shell(f"ls {ROOT}/원래").split()) == ["빈것", "원래.txt"], 5) and shell(f"cat {ROOT}/원래/원래.txt") == "원래\n", shell(f"ls -R {ROOT}"))
+    time.sleep(2); check("보관함에 흔적 없음", trash() == [] and not shell(f"find {ROOT}/.hafs-trash -type d 2>/dev/null").split("\n")[1:-1], (trash(), shell(f"find {ROOT}/.hafs-trash")))
+    out = finder(f"delete {item(POINT + '/원래/빈것')}"); check("원래 있던 빈 폴더를 지우면 보관함에 남음", wait(lambda: trash() == ["빈 폴더"], 8), (out.stderr, trash()))
+    sh("/bin/mkdir", f"{POINT}/새로"); time.sleep(3); finder(f"duplicate {item(source)} to {item(POINT + '/새로')}")
+    time.sleep(6); finder(f"delete {item(POINT + '/새로')}") # 보관함은 5초를 쉬어야 다른 묶음으로 나눈다.
+    check("사용자가 만든 폴더는 거절 뒤에 지워도 보관함에 남음", gone("새로") and wait(lambda: trash() == ["빈 폴더"] * 2, 8) and shell(f"ls {ROOT}/.hafs-trash/*").split().count("새로") == 1, (trash(), shell(f"ls -R {ROOT}/.hafs-trash")))
+    check("맥의 원본 보존", open(f"{source}/1강/깊은 곳/.숨은 메모").read() == "원본")
+
+
 def tree(path): return {os.path.relpath(os.path.join(d, f), path): (digest(os.path.join(d, f)), os.stat(os.path.join(d, f)).st_mtime) for d, _, files in os.walk(path) for f in files}
 def result(): return state().get("folder") or {}
 
@@ -343,6 +365,7 @@ try:
     if "names" in PARTS: names()
     if "screens" in PARTS: screens("light"); screens("dark")
     if "tray" in PARTS: tray()
+    if "refused" in PARTS: refused()
     if "folder" in PARTS: folder("dark")
     if "folder" in PARTS or "folder-light" in PARTS: folder("light")
     if "folder-light" in PARTS: folder("dark", only_shots=True) # 그림은 밝은 판과 어두운 판이 짝을 이룬다.

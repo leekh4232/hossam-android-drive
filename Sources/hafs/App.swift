@@ -288,7 +288,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     @objc private func openFinder() { model.openFinder() }
-    @objc private func openManual() { NSWorkspace.shared.open(URL(string: "https://had.hossam.kr/manual.html")!) }
+    @objc private func openManual() { NSWorkspace.shared.open(URL(string: "https://hossam.kr/apps/hossam-android-drive/manual.html")!) }
     @objc private func quit() { NSApp.terminate(nil) }
     @objc private func eject() {
         if model.now.isBusy { showWindow() } // 전송 중이면 창에서 묻는다.
