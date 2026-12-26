@@ -43,6 +43,15 @@ struct Remote {
         throw Failure("기기에 없습니다: \(path). ls로 상위 폴더를 확인하세요.")
     }
 
+    /// 기기에 적힌 대소문자로 바꾼 경로. 다르게 적으면 안드로이드가 폴더를 옮기지 못한다. `names`에는 읽은 목록을 남겨 다시 쓴다.
+    private func spelled(_ path: String, _ names: inout [String: [String]]) throws -> String {
+        guard path != root else { return path }
+        let folder = try spelled(parent(path), &names), name = name(path)
+        let found = try names[folder] ?? adb.list(folder).map(\.name)
+        names[folder] = found
+        return folder + "/" + (found.contains(name) ? name : found.first { $0.lowercased() == name.lowercased() } ?? name)
+    }
+
     private func folder(_ path: String) throws -> String {
         let (full, entry) = try existing(path)
         guard entry.isDirectory else { throw Failure("폴더가 아닙니다: \(path)") }
@@ -258,7 +267,8 @@ struct Remote {
     }
 
     func move(_ path: String, to target: String) throws -> Changed {
-        let source = try existing(path).path
+        var names: [String: [String]] = [:]
+        let source = try spelled(existing(path).path, &names)
         var target = try full(target)
         try checkNotRoot(source)
         let found = try adb.stat(target)
@@ -283,7 +293,8 @@ struct Remote {
     /// 기기의 보관함으로 옮긴다. 확인 없이 부르면 무엇이 지워질지 알려 주고 멈춘다.
     func delete(_ paths: [String], recursive: Bool, confirm: Bool) throws -> Deleted {
         // 함께 고른 폴더 안의 것은 폴더와 같이 옮겨진다. 따로 먼저 옮기면 되돌릴 때 자리가 어긋난다.
-        let found = try paths.map { try existing($0) }, keys = found.map { $0.path.lowercased() + "/" }
+        var names: [String: [String]] = [:]
+        let found = try paths.map { let (path, entry) = try existing($0); return (path: try spelled(path, &names), entry: entry) }, keys = found.map { $0.path.lowercased() + "/" }
         let targets = found.indices.filter { at in
             !keys.indices.contains { $0 != at && keys[at].hasPrefix(keys[$0]) && (keys[at] != keys[$0] || $0 < at) }
         }.map { found[$0] }

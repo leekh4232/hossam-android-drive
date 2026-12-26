@@ -316,7 +316,8 @@ final class Hub {
         }
     }
 
-    func open(_ adb: Adb, root: String) throws {
+    /// 꺼낸 바로 뒤에는 macOS가 마운트를 드물게 거절한다. 서버는 마운트를 한 번만 받으므로 처음부터 한 번 더 연결한다.
+    func open(_ adb: Adb, root: String, again: Bool = true) throws {
         let names = ((try? adb.shell("settings get global device_name; getprop ro.product.model")) ?? "").split(separator: "\n").map(String.init).filter { $0 != "null" }
         let name = names.first
         try Mounter.prepare()
@@ -344,7 +345,11 @@ final class Hub {
             refreshTrash()
         }
         session.onEnd = { [self] in ended(session, $0, $1) }
-        try session.start(mount: config.mount, hidden: config.hidden)
+        do { try session.start(mount: config.mount, hidden: config.hidden) } catch where again {
+            log("한 번 더 연결함: \(error)")
+            sleep(1)
+            return try open(Adb(serial: adb.serial), root: root, again: false) // 실패한 연결은 adb도 닫아 둔다.
+        }
         lock.sync {
             (self.session, deviceName, connecting, trash, refused) = (session, name, false, [], nil)
             unsent = Unsent.files(adb.serial).count
