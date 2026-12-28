@@ -73,7 +73,7 @@ xattr -dr com.apple.quarantine "/Applications/Hossam Android Drive.app"
 
 ### 직접 내려받기
 
-1. 릴리스의 `Hossam-Android-Drive-0.1.7.zip`을 풀어 「응용 프로그램」 폴더로 이동
+1. 릴리스의 `Hossam-Android-Drive-0.1.8.zip`을 풀어 「응용 프로그램」 폴더로 이동
 2. 앱 열기. 애플의 공증을 받지 않아 처음에는 macOS가 막음
 3. 시스템 설정의 「개인정보 보호 및 보안」에서 「그래도 열기」 선택
 
@@ -83,7 +83,7 @@ xattr -dr com.apple.quarantine "/Applications/Hossam Android Drive.app"
 
 내장 저장 공간의 폴더는 그대로 있고, 끼운 SD 카드가 그 옆에 폴더 하나로 더 보임. 카드가 없으면 이 폴더도 없음. Finder, 「폴더 넣기」, 명령줄, AI에서 모두 같은 폴더로 씀
 
-- 대상: FAT32나 exFAT으로 포맷한 카드. 내장 저장 공간으로 합쳐 쓰는 카드는 제외
+- 대상: FAT32나 exFAT으로 포맷한 카드. FAT32에서만 확인. FAT32 카드에는 4GB 이상 파일을 넣지 못함. 내장 저장 공간으로 합쳐 쓰는 카드는 제외
 - 남은 용량: 앱 창에 내장 저장 공간과 따로 표시. Finder가 보이는 볼륨의 용량은 내장 저장 공간의 값
 - 지운 파일: 그 카드의 보관함으로 이동. 카드를 빼면 보관함 목록에서도 빠짐
 - 내장 저장 공간과 카드 사이의 옮기기: 바로 옮기지 못하므로 복사한 뒤 원래 것 삭제
@@ -196,7 +196,7 @@ xcode-select --install   # Command Line Tools가 없을 때만
 ```
 
 - `dist/Hossam Android Drive.app`: Apple 칩과 Intel 겸용 앱
-- `dist/Hossam-Android-Drive-0.1.7.zip`: 내려받기용 압축 파일. 서명과 실행 권한 유지
+- `dist/Hossam-Android-Drive-0.1.8.zip`: 내려받기용 압축 파일. 서명과 실행 권한 유지
 - 이름과 판 번호: `Sources/hafs/Hub.swift`의 `appName`, `appVersion`
 
 ## 라이선스
