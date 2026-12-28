@@ -1,7 +1,7 @@
 import Foundation
 
 enum NFSStatus: UInt32, Error {
-    case ok = 0, perm = 1, noent = 2, io = 5, acces = 13, exist = 17, notdir = 20, isdir = 21, inval = 22
+    case ok = 0, perm = 1, noent = 2, io = 5, acces = 13, exist = 17, xdev = 18, notdir = 20, isdir = 21, inval = 22
     case fbig = 27, nospc = 28, nametoolong = 63, notempty = 66, stale = 70, badhandle = 10001, notsupp = 10004, jukebox = 10008
 }
 
@@ -218,6 +218,8 @@ final class Store {
     var onKept: (Kept) -> Void = { _ in }
     /// 맥의 공간이 모자라 볼륨에 쓰지 못했을 때, 또는 `reading`을 가져오지 못했을 때 부른다.
     var onMacFull: (_ reading: String?) -> Void = { _ in }
+    /// 내장 저장소와 SD 카드 사이로 `name`을 옮기려 해 거절했을 때 부른다.
+    var onCrossing: (_ name: String) -> Void = { _ in }
 
     init(adb: Adb, root: String, session: URL, parts: PartList, openDeleted: OpenDeleted) {
         self.adb = adb; self.root = root; self.session = session; self.parts = parts; self.openDeleted = openDeleted
@@ -664,6 +666,7 @@ final class Store {
     func remove(_ dir: Node, _ name: String, directory: Bool) throws {
         try jobs.run("remove \(dir.id) \(name)", holds: { [self] in lock.sync { dir.child(name) == nil } }) { [self] in
             let node = try lookup(dir, name)
+            guard lock.sync({ !Access.isCard(path(node)) }) else { throw NFSStatus.inval }
             guard node.isDirectory == directory else { throw directory ? NFSStatus.notdir : NFSStatus.isdir }
             // macOS는 파일마다 ._ 파일을 만들었다 지운다. 보낼 일이 없는 파일이므로 기기 작업이 끝나기를 기다리지 않는다.
             let local = lock.sync { () -> Bool in
@@ -695,6 +698,12 @@ final class Store {
             lock.sync { to.child(newName) === moved && moved.name == newName }
         }) { [self] () -> Node in
             let node = try lookup(from, oldName)
+            let (old, new) = lock.sync { (path(node), path(to) + "/" + newName) }
+            guard !Access.isCard(old) else { throw NFSStatus.inval }
+            guard Access.home(old) == Access.home(new) else {
+                onCrossing(node.name)
+                throw NFSStatus.xdev // 다른 볼륨으로 옮길 때의 답. mv는 이 답을 받으면 복사한 뒤 원본을 지운다.
+            }
             let deleting = newName.hasPrefix(Access.openDeleted) && !node.isDirectory && !node.localOnly
             if !deleting && !Self.isJunk(newName) { try checkAccess(to, newName) }
             try load(to)
@@ -830,7 +839,7 @@ final class Store {
                 node.mtime = Date(timeIntervalSince1970: latest.timeIntervalSince1970.rounded(.down))
                 staged.file.release()
                 node.staged = nil
-                if let known = space { space = (known.at, .init(total: known.value.total, available: known.value.available - min(known.value.available, size))) }
+                if let known = space, !isOnCard(node) { space = (known.at, .init(total: known.value.total, available: known.value.available - min(known.value.available, size))) }
                 batchCount += 1
                 batchBytes += size
                 recent.insert(Transfer(id: "\(node.id)", name: name, state: .done, done: size, size: size), at: 0)
@@ -841,7 +850,7 @@ final class Store {
             let changed = (try? check()) == nil // 보내는 사이 바뀌었으면 실패로 세지 않고 처음부터 다시 보낸다.
             // 보내는 사이 폴더 이름이 바뀌었으면 임시 파일도 새 폴더에 있다.
             let moved = lock.sync { node.removed ? folder : path(node.parent) } + part.dropFirst(folder.count)
-            if (try? adb.shell("rm -f -- \"$1\" \"$2\"", [part, moved])) != nil { parts.remove(part) }
+            if adb.discard(part, moved) { parts.remove(part) }
             lock.sync {
                 staged.uploading = false
                 staged.sent = 0
@@ -954,10 +963,29 @@ final class Store {
     private var space: (at: Date, value: Adb.Space)?
     var knownSpace: Adb.Space? { lock.sync { space?.value } }
 
-    /// 볼륨에 새로 넣을 수 있는 크기. 아직 보내지 않은 파일이 쓸 만큼을 뺀다.
+    private var cards: (at: Date, value: [Adb.Card]) = (.distantPast, [])
+    var knownCards: [Adb.Card] { lock.sync { cards.value } }
+
+    /// 끼워져 있는 SD 카드를 10초마다 다시 읽는다. 끼우거나 뺐으면 true
+    func refreshCards() -> Bool {
+        guard root == Access.storage, lock.sync({ cards.at.timeIntervalSinceNow < -10 }) else { return false }
+        let found = adb.cards()
+        return lock.sync {
+            defer { cards = (Date(), found) }
+            return found.map(\.id) != cards.value.map(\.id)
+        }
+    }
+
+    private func isOnCard(_ node: Node) -> Bool {
+        var top = node
+        while let parent = top.parent, parent !== rootNode { top = parent }
+        return root == Access.storage && Access.cardID(top.name) != nil
+    }
+
+    /// 볼륨에 새로 넣을 수 있는 크기. macOS는 볼륨 하나에 값 하나만 받으므로 내장 저장소의 것을 준다. 아직 보내지 않은 파일이 쓸 만큼을 뺀다.
     func roomForNew() throws -> Adb.Space {
         let space = try freeSpace()
-        let waiting = lock.sync { unsent.reduce(0) { $0 + $1.staged!.file.size } }
+        let waiting = lock.sync { unsent.filter { !isOnCard($0) }.reduce(0) { $0 + $1.staged!.file.size } }
         return .init(total: space.total, available: space.available - min(space.available, waiting))
     }
 
@@ -1066,7 +1094,7 @@ final class OpenDeleted {
     }
 
     func clean(adb: Adb, root: String, trash: Trash) {
-        for (path, original) in lock.sync({ originals }) where path.hasPrefix(root + "/") {
+        for (path, original) in lock.sync({ originals }) where path.hasPrefix(root + "/") && !adb.isAway(path) {
             do {
                 if try adb.stat(path) != nil { try trash.take(path, original: original) }
                 remove(path)
@@ -1093,7 +1121,7 @@ final class PartList {
     func clean(adb: Adb, root: String) {
         for path in paths where path.hasPrefix(root + "/") {
             guard let name = path.split(separator: "/").last, name.hasPrefix(Store.ownPrefix), name.hasSuffix(".part") else { continue }
-            if (try? adb.shell("rm -f -- \"$1\"", [path])) != nil { remove(path) }
+            if adb.discard(path) { remove(path) }
         }
     }
 }

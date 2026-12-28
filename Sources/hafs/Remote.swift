@@ -29,7 +29,9 @@ struct Remote {
             parts.removeFirst(top.count)
         }
         guard !parts.contains("..") else { throw Failure("경로에 ..을 쓸 수 없습니다: \(path)", code: 2) }
-        let full = ([root] + parts.filter { !$0.isEmpty && $0 != "." }).joined(separator: "/")
+        parts = parts.filter { !$0.isEmpty && $0 != "." }
+        if root == Access.storage, let card = parts.first.flatMap(Access.cardID) { parts[0] = Access.cardName(card) }
+        let full = ([root] + parts).joined(separator: "/")
         try Access.check(full)
         return full
     }
@@ -67,7 +69,7 @@ struct Remote {
     }
 
     private func checkNotRoot(_ path: String) throws {
-        guard path != root else { throw Failure("맨 위 폴더는 바꾸거나 지울 수 없습니다.") }
+        guard path != root, !Access.isCard(path) else { throw Failure("맨 위 폴더와 SD 카드 폴더는 바꾸거나 지울 수 없습니다.") }
     }
 
     // MARK: 보기
@@ -153,6 +155,7 @@ struct Remote {
     /// 보내지 못해 맥에 남긴 파일 하나를 원래 자리에 넣는다. 같은 이름이 있으면 「이름 2」처럼 바꾸어 둘 다 남긴다.
     func resend(_ file: URL, to relative: String, progress: @escaping (Transfer) throws -> Void) throws {
         let folder = parent(try full(relative))
+        guard !adb.isAway(folder) else { throw Failure(Adb.cardIsAway) }
         try adb.shell("mkdir -p -- \"$1\"", [folder])
         let base = file.deletingPathExtension().lastPathComponent, dot = file.pathExtension.isEmpty ? "" : "." + file.pathExtension
         var name = file.lastPathComponent, number = 2
@@ -197,7 +200,7 @@ struct Remote {
             try adb.move(part, to: path, replacing: overwrite)
             parts?.remove(part)
         } catch {
-            if (try? adb.shell("rm -f -- \"$1\"", [part])) != nil { parts?.remove(part) }
+            if adb.discard(part) { parts?.remove(part) }
             throw error
         }
         result.bytes += size
@@ -275,6 +278,7 @@ struct Remote {
         let sameName = source.lowercased() == target.lowercased() // 대소문자만 바꾸면 자기 자신이 보인다.
         if found?.isDirectory == true && !sameName { target += "/" + name(source) } // 있는 폴더를 고르면 그 안으로 옮긴다.
         try checkName(target)
+        guard Access.home(source) == Access.home(target) else { throw Failure("내장 저장소와 SD 카드 사이로는 바로 옮길 수 없습니다. 맥으로 가져온 뒤 다시 넣으세요.") }
         guard !(target + "/").hasPrefix(source + "/") else { throw Failure("자기 자신이나 자기 안으로는 옮길 수 없습니다: \(target)") }
         if sameName {
             let middle = "\(parent(source))/\(Store.ownPrefix)\(randomHex(8))"

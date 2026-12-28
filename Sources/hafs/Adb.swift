@@ -19,11 +19,12 @@ final class Adb {
     private let lock = NSLock()
     private var active: [ObjectIdentifier: Socket] = [:]
     private var offline = false
-    // 보내는 중인 파일과, 마지막으로 읽은 기기의 남은 공간
-    private final class Flight { var left: UInt64; init(_ size: UInt64) { left = size } }
+    // 보내는 중인 파일과, 마지막으로 읽은 저장소마다의 남은 공간
+    private final class Flight { let home: String; var left: UInt64; init(_ home: String, _ size: UInt64) { self.home = home; left = size } }
     private let roomLock = NSLock()
     private var flights: [ObjectIdentifier: Flight] = [:]
-    private var room: (at: Date, free: UInt64)?
+    private var rooms: [String: (at: Date, free: UInt64)] = [:]
+    private var knownCards: [Card] = []
 
     init(serial: String) { self.serial = serial }
 
@@ -124,7 +125,7 @@ final class Adb {
     /// 경로에 바로 가기(심볼릭 링크)가 끼어 있으면 허용한 곳 밖을 건드리게 되므로 멈춘다.
     private static let refuseLinks = """
     for p in "$@"; do
-        r=${p#\(Access.storage)}; q=\(Access.storage)
+        r=${p#/}; q=/${r%%/*}; r=${p#"$q"}
         while [ -n "$r" ]; do
             r=${r#/}; q=$q/${r%%/*}
             [ ! -L "$q" ] || { echo '바로 가기를 거치는 경로는 다루지 않음' >&2; exit 1; }
@@ -137,7 +138,7 @@ final class Adb {
     @discardableResult
     func shell(_ command: String, _ paths: [String] = [], timeout: Int = 15) throws -> String {
         for path in paths { try Access.check(path, own: true) }
-        let command = paths.isEmpty ? command : "set -- \(paths.map(Self.quote).joined(separator: " "))\n\(Self.refuseLinks)\n\(command)"
+        let command = paths.isEmpty ? command : "set -- \(paths.map { Self.quote(Access.device($0)) }.joined(separator: " "))\n\(Self.refuseLinks)\n\(command)"
         return try withDevice("shell,v2,raw:\(command)", timeout: timeout) { socket in
             var output = Data(), errors = Data()
             while true {
@@ -162,6 +163,41 @@ final class Adb {
         try shell("[ ! \(replacing ? "-d" : "-e") \"$2\" ] || { echo '같은 이름이 이미 있음' >&2; exit 1; }; mv -f -- \"$1\" \"$2\"", [source, destination])
     }
 
+    // MARK: SD 카드
+
+    struct Card: Codable, Equatable {
+        let id: String, modified: UInt32, total, available: UInt64
+        var name: String { Access.cardName(id) }
+        var path: String { Access.storage + "/" + name }
+    }
+
+    /// 끼워져 있는 SD 카드. 카드가 답하지 않아도 내장 저장소는 계속 쓰도록, 읽지 못하면 앞서 읽은 것을 준다.
+    func cards() -> [Card] {
+        guard let text = try? shell("""
+        cd /storage || exit 0
+        for c in ????-????; do [ -d "$c" ] && echo "$c $(stat -c %Y -- "$c") $(stat -f -c '%S %b %a' -- "$c")"; done
+        exit 0
+        """, timeout: 5) else { return lock.sync { knownCards } }
+        let cards = text.split(separator: "\n").compactMap { line -> Card? in
+            let parts = line.split(separator: " "), numbers = parts.dropFirst().compactMap { UInt64($0) }
+            guard numbers.count == 4, Access.isCardID(String(parts[0])) else { return nil }
+            return Card(id: String(parts[0]), modified: UInt32(clamping: numbers[0]), total: numbers[1] * numbers[2], available: numbers[1] * numbers[3])
+        }
+        lock.sync { knownCards = cards }
+        return cards
+    }
+
+    static let cardIsAway = "SD 카드가 빠져 있거나 응답하지 않습니다. 카드를 다시 끼운 뒤 해 주세요."
+
+    /// 경로가 든 SD 카드가 빠져 있는지. 빠진 동안에는 그 안의 파일을 지우는 명령이 「없는 파일」로 성공하므로, 지웠다고 믿기 전에 본다.
+    func isAway(_ path: String) -> Bool {
+        let home = Access.home(path)
+        return home != Access.storage && (try? stat(home)) == nil
+    }
+
+    /// 임시 파일을 지운다. 정말 지웠다고 믿을 수 있을 때만 true
+    func discard(_ paths: String...) -> Bool { !isAway(paths[0]) && (try? shell("rm -f -- \"$@\"", paths)) != nil }
+
     // MARK: 남은 공간
 
     struct Space { let total: UInt64, available: UInt64 }
@@ -173,17 +209,19 @@ final class Adb {
         return Space(total: numbers[0] * numbers[1], available: numbers[0] * numbers[2])
     }
 
-    /// 보내기 직전에 기기의 남은 공간을 본다. 함께 보내는 파일의 남은 크기도 뺀다.
+    /// 보내기 직전에 넣을 저장소의 남은 공간을 본다. 함께 보내는 파일의 남은 크기도 뺀다.
     /// 작은 파일마다 묻지 않도록, 1GB 넘게 남으면 2초 안에 읽은 값을 쓴다.
-    private func takeOff(_ size: UInt64) throws -> Flight {
-        try roomLock.sync {
-            let need = flights.values.reduce(size + size / 500 + 4_000_000) { $0 + $1.left }
-            if let room, room.at.timeIntervalSinceNow > -2, room.free > need + 1_000_000_000 {} else {
-                let free = try space(Access.storage).available
-                room = (Date(), free)
-                guard free >= need else { throw Failure("기기의 저장 공간이 모자랍니다. 남은 공간 \(sizeText(free)), 보낼 파일 \(sizeText(size))") }
+    private func takeOff(_ size: UInt64, to path: String) throws -> Flight {
+        let home = Access.home(path)
+        if isAway(home) { throw Failure(Self.cardIsAway) } // 응답 없는 카드를 기다리느라 내장 저장소로 가는 전송까지 멈추지 않게, 잠그기 전에 본다.
+        return try roomLock.sync {
+            let need = flights.values.filter { $0.home == home }.reduce(size + size / 500 + 4_000_000) { $0 + $1.left }
+            if let room = rooms[home], room.at.timeIntervalSinceNow > -2, room.free > need + 1_000_000_000 {} else {
+                let free = try space(home).available
+                rooms[home] = (Date(), free)
+                guard free >= need else { throw Failure("\(home == Access.storage ? "기기" : "SD 카드")의 저장 공간이 모자랍니다. 남은 공간 \(sizeText(free)), 보낼 파일 \(sizeText(size))") }
             }
-            let flight = Flight(size)
+            let flight = Flight(home, size)
             flights[ObjectIdentifier(flight)] = flight
             return flight
         }
@@ -212,11 +250,12 @@ final class Adb {
         return Failure("기기: \(text ?? "알 수 없는 오류")")
     }
 
-    /// 허용된 경로인지, 바로 가기가 끼어 있지 않은지 확인한 뒤 같은 연결로 일을 한다.
-    private func withFiles<T>(_ path: String, timeout: Int, _ body: (Socket) throws -> T) throws -> T {
+    /// 허용된 경로인지, 바로 가기가 끼어 있지 않은지 확인한 뒤 같은 연결로 일을 한다. `body`는 기기가 아는 경로를 받는다.
+    private func withFiles<T>(_ path: String, timeout: Int, _ body: (Socket, String) throws -> T) throws -> T {
         try Access.check(path, own: true)
-        var step = Access.storage
-        let steps = try Access.parts(path).dropFirst(2).map { part in
+        let path = Access.device(path), parts = Access.parts(path)
+        var step = "/" + parts[1]
+        let steps = try parts.dropFirst(2).map { part in
             step += "/" + part
             return try Self.syncRequest("LST2", step)
         }
@@ -227,13 +266,13 @@ final class Adb {
                 guard reply.prefix(4) == Data("LST2".utf8) else { throw Failure("기기의 파일 정보 응답 형식 오류") }
                 if reply.littleEndian(UInt32.self, at: 4) == 0, Entry(name: "", header: reply).isLink { throw Failure("바로 가기를 거치는 경로는 다루지 않습니다: \(path)") }
             }
-            return try body(socket)
+            return try body(socket, path)
         }
     }
 
     /// 없으면 nil
     func stat(_ path: String) throws -> Entry? {
-        try withFiles(path, timeout: 10) { socket in
+        try withFiles(path, timeout: 10) { socket, path in
             try socket.write(Self.syncRequest("STA2", path))
             let reply = try socket.read(72)
             guard reply.prefix(4) == Data("STA2".utf8) else { throw Failure("기기의 파일 정보 응답 형식 오류") }
@@ -246,7 +285,7 @@ final class Adb {
     }
 
     func list(_ path: String) throws -> [Entry] {
-        let entries: [Entry] = try withFiles(path, timeout: 10) { socket in
+        let entries: [Entry] = try withFiles(path, timeout: 10) { socket, path in
             try socket.write(Self.syncRequest("LIS2", path))
             var entries: [Entry] = []
             while true {
@@ -260,7 +299,9 @@ final class Adb {
         }
         // 규격이 「없는 폴더」와 「빈 폴더」에 같은 답을 주므로 한 번 더 확인한다.
         if entries.isEmpty, try stat(path)?.isDirectory != true { throw NFSStatus.noent }
-        return entries.filter { $0.name != "." && $0.name != ".." }
+        let inside = entries.filter { $0.name != "." && $0.name != ".." }
+        guard path == Access.storage else { return inside }
+        return inside.filter { Access.cardID($0.name) == nil } + cards().map { Entry(name: $0.name, mode: 0o040000, size: 0, mtime: $0.modified) }
     }
 
     /// 사용자에게 보여도 되는 파일과 폴더만
@@ -271,9 +312,9 @@ final class Adb {
     /// 크기를 미리 알릴 필요가 없는 조각 전송이라 4GB가 넘어도 된다. 기기가 받았다고 답해야 끝난다.
     /// 보낸 내용의 SHA-256을 준다. `verify`로 확인해야 저장된 것이다.
     func send(size: UInt64, to path: String, mtime: UInt32, read: (UInt64, Int) throws -> Data, progress: (UInt64) throws -> Void = { _ in }) throws -> String {
-        let flight = try takeOff(size)
+        let flight = try takeOff(size, to: path)
         defer { roomLock.sync { flights[ObjectIdentifier(flight)] = nil } }
-        return try withFiles(path, timeout: 30) { socket in
+        return try withFiles(path, timeout: 30) { socket, path in
             var hash = SHA256()
             try socket.write(Self.syncRequest("SEND", "\(path),\(0o100644)"))
             var offset: UInt64 = 0
@@ -295,7 +336,7 @@ final class Adb {
     }
 
     func receive(_ path: String, into sink: (Data) throws -> Void) throws {
-        try withFiles(path, timeout: 15) { socket in
+        try withFiles(path, timeout: 15) { socket, path in
             try socket.write(Self.syncRequest("RECV", path))
             while true {
                 let header = try socket.read(8)

@@ -95,6 +95,7 @@ final class Session {
             if silence < 5 {
                 _ = try? store.freeSpace()
                 if let count = store.trash.settled() { onTrash(count) }
+                if autoreleasepool(invoking: store.refreshCards) { onTrash(0) } // 카드의 보관함도 함께 나타나거나 사라진다.
             }
             sleep(2)
         }

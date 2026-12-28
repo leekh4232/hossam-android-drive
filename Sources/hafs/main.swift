@@ -22,6 +22,7 @@ let usage = """
 
 연결하지 않고 바로 쓰는 명령 (경로는 /sdcard 기준, --json으로 기계가 읽는 출력)
 시스템 파일과 앱 내부 파일(맨 위의 Android 폴더, 점으로 시작하는 이름)은 보이지 않고 다룰 수 없음
+끼운 SD 카드는 맨 위의 「SD 카드 1234-ABCD」 같은 폴더로 보임. 카드 번호는 hafs ls로 확인
 
   hafs devices                      연결된 기기 목록
   hafs ls [폴더] [--limit N] [--offset N]

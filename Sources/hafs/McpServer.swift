@@ -8,7 +8,7 @@ final class McpServer {
     private static let versionKey = "io.modelcontextprotocol/protocolVersion"
     private static let info = ["name": "hossam-android-drive", "title": appName, "version": appVersion]
     private static let instructions = """
-    USB로 연결한 안드로이드 기기의 공유 저장소(/sdcard)를 다룬다. 경로는 DCIM/Camera처럼 /sdcard 기준이다. 시스템 파일과 앱 내부 파일(맨 위의 Android 폴더, 점으로 시작하는 이름)은 보이지 않고 다룰 수 없다. \
+    USB로 연결한 안드로이드 기기의 공유 저장소(/sdcard)를 다룬다. 경로는 DCIM/Camera처럼 /sdcard 기준이다. 끼운 SD 카드는 맨 위의 「SD 카드 1234-ABCD」 같은 폴더로 보인다. 내장 저장소와 SD 카드 사이로는 옮길 수 없다. 시스템 파일과 앱 내부 파일(맨 위의 Android 폴더, 점으로 시작하는 이름)은 보이지 않고 다룰 수 없다. \
     넣기와 가져오기가 성공으로 끝나면 저장까지 끝난 것이다. 지운 파일은 기기의 보관함에 남아 hafs_restore로 되돌릴 수 있다. \
     hafs_delete는 먼저 confirm 없이 불러 대상을 사용자에게 보여 주고, 사용자가 동의한 뒤에만 confirm: true로 다시 부른다. \
     삭제와 덮어쓰기는 앱 화면에서 사람이 한 번 더 확인하며, 그동안 도구의 답이 늦을 수 있다. 앱이 꺼져 있으면 실패한다.

@@ -81,6 +81,7 @@ struct Snapshot: Codable, Equatable {
     var serial: String?, device: String?, root: String?
     var problem: String?
     var total: UInt64?, available: UInt64?
+    var cards: [Adb.Card]? // 끼워져 있는 SD 카드
     var progress = Progress()
     var unsent = 0        // 보내지 못해 맥에 남긴 파일. 이어서 보내는 동안에는 하나씩 줄어든다.
     var doubtful: Int?    // 복사가 끝나기 전이었을 수 있어 이어서 보내지 않는 파일
@@ -337,6 +338,10 @@ final class Hub {
         session.store.onMacFull = { [self] reading in
             let text = reading.map { "맥의 저장 공간이 모자라 「\($0)」 파일을 가져오지 못했습니다. 가져오는 동안 맥에 사본을 잠시 두므로 파일 크기의 두 배와 여유 공간이 필요합니다. 맥의 공간을 비운 뒤 다시 해 주세요." }
                 ?? "맥의 저장 공간이 모자라 볼륨에 다 넣지 못했습니다. 기기로 보내기 전에 맥에 잠시 보관할 자리가 필요합니다. 맥의 공간을 비운 뒤 다시 넣어 주세요."
+            DispatchQueue.global().async { [self] in lock.sync { problem = text } }
+        }
+        session.store.onCrossing = { [self] name in
+            let text = "「\(name)」: 내장 저장소와 SD 카드 사이로는 바로 옮길 수 없습니다. 복사한 뒤 원래 것을 지워 주세요."
             DispatchQueue.global().async { [self] in lock.sync { problem = text } }
         }
         session.onOutside = { [self] in lock.sync { ejecting = true } }
@@ -627,6 +632,7 @@ final class Hub {
                 now.phase = ejecting ? .ejecting : session.isStalled ? .stalled : .connected
                 (now.serial, now.device, now.root) = (session.adb.serial, deviceName, session.root)
                 (now.total, now.available) = (session.store.knownSpace?.total, session.store.knownSpace?.available)
+                now.cards = session.store.knownCards
                 now.progress = session.store.progress
                 let others = shared.values.compactMap(\.transfer) + resending
                 if !others.isEmpty {

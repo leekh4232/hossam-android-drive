@@ -81,18 +81,23 @@ private struct DeviceHeader: View {
             }
             Text(now.caption).fontWeight(.semibold).foregroundColor(now.phase == .stalled ? Tint.dangerText : Tint.text)
             if now.isOpen, let total = now.total, let available = now.available, total > 0 {
-                VStack(spacing: 4) {
-                    Meter(value: 1 - Double(available) / Double(total), color: Tint.text2)
-                    HStack {
-                        Text("\(sizeText(available)) 남음").fontWeight(.semibold)
-                        Spacer()
-                        Text("전체 \(sizeText(total))").foregroundColor(Tint.text2)
-                    }
-                }
-                .padding(.top, 6)
+                room(total, available)
+                ForEach(now.cards ?? [], id: \.id) { card in room(card.total, card.available, "\(card.name): ") }
             }
         }
         .accessibilityElement(children: .combine)
+    }
+
+    private func room(_ total: UInt64, _ available: UInt64, _ name: String = "") -> some View {
+        VStack(spacing: 4) {
+            Meter(value: 1 - Double(available) / Double(max(1, total)), color: Tint.text2)
+            HStack {
+                Text("\(name)\(sizeText(available)) 남음").fontWeight(.semibold)
+                Spacer()
+                Text("전체 \(sizeText(total))").foregroundColor(Tint.text2)
+            }
+        }
+        .padding(.top, 6)
     }
 
     private func end(_ shape: some Shape, _ name: String) -> some View {
