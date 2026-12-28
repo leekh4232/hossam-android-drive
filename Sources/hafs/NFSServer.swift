@@ -146,11 +146,14 @@ final class NFSServer {
             guard mark & 0x8000_0000 != 0 else { continue }
             let request = message
             message = Data()
-            requests.addOperation {
-                guard let reply = self.answered.isChange(request) ? self.answered.reply(to: request, self.answer) : self.answer(request) else { return socket.abort() }
-                var framed = Writer()
-                framed.u32(0x8000_0000 | UInt32(reply.count))
-                writing.sync { try? socket.write(framed.data + reply) }
+            // 넣은 작업은 이 스레드의 autorelease pool에도 남는다. 연결이 끝날 때까지 도는 스레드라, 여기서 비우지 않으면 받은 요청이 모두 메모리에 쌓인다.
+            autoreleasepool {
+                requests.addOperation {
+                    guard let reply = self.answered.isChange(request) ? self.answered.reply(to: request, self.answer) : self.answer(request) else { return socket.abort() }
+                    var framed = Writer()
+                    framed.u32(0x8000_0000 | UInt32(reply.count))
+                    writing.sync { try? socket.write(framed.data + reply) }
+                }
             }
         }
         socket.abort()

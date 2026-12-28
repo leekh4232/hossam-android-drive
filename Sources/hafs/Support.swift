@@ -345,10 +345,12 @@ final class Jobs {
             let job = Job()
             jobs[key] = job
             job.group.enter()
-            queue.addOperation {
-                let result = Result<Any, Error> { try body() }
-                self.lock.sync { job.result = result; job.finishedAt = Date() }
-                job.group.leave()
+            autoreleasepool { // 끝나지 않는 스레드(watchPhone)에서도 부르므로, 넣은 작업이 그 스레드에 쌓이지 않게 한다.
+                queue.addOperation {
+                    let result = Result<Any, Error> { try body() }
+                    self.lock.sync { job.result = result; job.finishedAt = Date() }
+                    job.group.leave()
+                }
             }
             return job
         }
