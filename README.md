@@ -75,7 +75,7 @@ xattr -dr com.apple.quarantine "/Applications/말랑말랑 Andrive.app"
 0.1.8 이하에서 올릴 때는 아래 순서로 함. 설정과 보내지 못한 파일은 그대로 이어짐
 
 1. 앱의 「설정」에서 「로그인할 때 열기」를 끄고 앱 끝내기
-2. Homebrew로 설치했으면 위의 맥 업데이트 명령 실행. 직접 내려받았으면 「응용 프로그램」의 `Hossam Android Drive.app`을 지우고 새로 내려받기
+2. Homebrew로 설치했으면 위의 맥 업데이트 명령 실행. 믿을 수 없는 저장소라는 안내가 나오면 `brew trust --cask leekh4232/tap/mallang-andrive`를 실행하고 다시 하기. 직접 내려받았으면 「응용 프로그램」의 `Hossam Android Drive.app`을 지우고 새로 내려받기
 3. 「로그인할 때 열기」를 쓰던 경우 새 앱에서 다시 켜기
 4. 터미널 별칭과 AI 프로그램의 설정에 적은 앱 경로를 아래 「터미널에서 쓰기」와 「AI 프로그램에 연결」의 경로로 바꾸기. AI 프로그램에 `hossam-android-drive`로 넣은 항목은 지우기
 
