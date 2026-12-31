@@ -141,7 +141,7 @@ USB 디버깅 없이 쓸 수 있다는 점이 가장 큰 장점이다. 안드로
 macOS 27.2.1과 Command Line Tools만으로, 서명 인증서 없이 만드는 조건을 기준으로 했다. SDK 안에 File Provider와 FSKit 프레임워크는 들어 있지만, `xcodebuild`는 Xcode에만 포함된다 [36]. Command Line Tools만으로 확장을 만들어 등록하는 방법은 확인하지 못했다. 그래서 확장이 필요 없는 NFS로 간다.
 
 - NFS 앱: Command Line Tools의 Swift로 제작
-- 다른 맥에서 쓰기: Apple 칩과 Intel을 합친 실행 파일 하나와 구글의 Platform-Tools
+- 다른 맥에서 쓰기: Apple 칩용 실행 파일 하나와 구글의 Platform-Tools
 - 다른 사람에게 배포: 유료 계정, Developer ID 인증서, 공증 필요 [8][13]
 
 ## AI 제어 설계

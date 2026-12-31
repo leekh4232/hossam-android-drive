@@ -1,7 +1,6 @@
 #!/bin/sh
-# Apple 칩과 Intel 맥에서 모두 도는 앱을 dist에 만들고 임시 서명한다. 명령줄 hafs는 앱 안의 실행 파일과 같다.
+# Apple 칩 맥에서 도는 앱을 dist에 만들고 임시 서명한다. 명령줄 hafs는 앱 안의 실행 파일과 같다.
 # 내려받을 압축 파일도 함께 만든다. zip 명령 대신 ditto를 써야 서명과 실행 권한이 그대로 풀린다.
-# Xcode 없이는 두 구조를 한 번에 빌드할 수 없어 따로 만든 뒤 합친다.
 set -e
 cd "$(dirname "$0")"
 constant() { sed -n "s/^let $1 = \"\(.*\)\"$/\1/p" Sources/hafs/Hub.swift; }
@@ -9,15 +8,11 @@ NAME=$(constant appName)
 VERSION=$(constant appVersion)
 ID="io.github.leekh4232.hossam-android-drive"
 
-for arch in arm64 x86_64; do
-    swift build -c release --triple "$arch-apple-macosx13.0" --scratch-path ".build/$arch" &
-    pids="$pids $!"
-done
-for pid in $pids; do wait "$pid"; done
+swift build -c release --triple arm64-apple-macosx13.0
 
 app="dist/$NAME.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-lipo -create .build/arm64/release/hafs .build/x86_64/release/hafs -output dist/hafs
+cp .build/release/hafs dist/hafs
 cp dist/hafs "$app/Contents/MacOS/hafs"
 if [ ! -f dist/icon.icns ] || [ tools/icon.swift -nt dist/icon.icns ]; then
     swift tools/icon.swift .build/icon.iconset
