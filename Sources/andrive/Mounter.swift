@@ -1,7 +1,7 @@
 import Foundation
 
 /// 관리자 암호 없이 사용자 폴더에 마운트하고 꺼낸다.
-/// hafs는 마운트한 폴더 안을 읽지 않는다. 자기 서버의 답을 자기가 기다리면 멈출 수 있다.
+/// 이 앱은 마운트한 폴더 안을 읽지 않는다. 자기 서버의 답을 자기가 기다리면 멈출 수 있다.
 enum Mounter {
     static let home = FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath()
     static let point = home.appendingPathComponent("hafs/Phone").path
@@ -31,7 +31,7 @@ enum Mounter {
     static func holds(_ url: URL) -> Bool { (url.standardizedFileURL.path + "/").hasPrefix(point + "/") }
 
     static func prepare() throws {
-        guard !isMounted() else { throw Failure("이미 \(point)에 연결된 볼륨이 있습니다. 먼저 hafs stop --force를 실행하세요.") }
+        guard !isMounted() else { throw Failure("이미 \(point)에 연결된 볼륨이 있습니다. 먼저 andrive stop --force를 실행하세요.") }
         try FileManager.default.createDirectory(atPath: point, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         guard try FileManager.default.contentsOfDirectory(atPath: point).isEmpty else { throw Failure("\(point) 폴더가 비어 있지 않아 연결하지 않았습니다.") }
         // 볼륨이 빠진 뒤 다른 프로그램이 이 빈 폴더에 쓰고 기기에 넣은 줄 아는 일을 막는다.

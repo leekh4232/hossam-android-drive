@@ -150,16 +150,16 @@ macOS 27.2.1과 Command Line Tools만으로, 서명 인증서 없이 만드는 �
 
 | 일 | MCP 도구 | 명령줄 | 확인 |
 | --- | --- | --- | --- |
-| 기기 목록 | `hafs_list_devices` | `devices` | 없음 |
-| 폴더 보기 | `hafs_list_files` | `ls [폴더]` | 없음 |
-| 넣기 | `hafs_push` | `push <맥 파일>... <폴더>` | 덮어쓸 때 `overwrite` |
-| 가져오기 | `hafs_pull` | `pull <경로>... <맥 폴더>` | 덮어쓸 때 `overwrite` |
-| 이름 바꾸기와 옮기기 | `hafs_move` | `mv <경로> <새 경로>` | 없음, 덮어쓰기 거절 |
-| 새 폴더 | `hafs_make_folder` | `mkdir <폴더>` | 없음 |
-| 삭제(보관함으로) | `hafs_delete` | `rm <경로>...` | 항상 `confirm`, AI는 앱에서 사람이 확인 |
-| 보관함 보기 | `hafs_list_deleted` | `trash` | 없음 |
-| 되돌리기 | `hafs_restore` | `restore <묶음>` | 없음, 덮어쓰기 거절 |
-| Finder 볼륨 상태 | `hafs_volume_status` | `status` | 없음 |
+| 기기 목록 | `andrive_list_devices` | `devices` | 없음 |
+| 폴더 보기 | `andrive_list_files` | `ls [폴더]` | 없음 |
+| 넣기 | `andrive_push` | `push <맥 파일>... <폴더>` | 덮어쓸 때 `overwrite` |
+| 가져오기 | `andrive_pull` | `pull <경로>... <맥 폴더>` | 덮어쓸 때 `overwrite` |
+| 이름 바꾸기와 옮기기 | `andrive_move` | `mv <경로> <새 경로>` | 없음, 덮어쓰기 거절 |
+| 새 폴더 | `andrive_make_folder` | `mkdir <폴더>` | 없음 |
+| 삭제(보관함으로) | `andrive_delete` | `rm <경로>...` | 항상 `confirm`, AI는 앱에서 사람이 확인 |
+| 보관함 보기 | `andrive_list_deleted` | `trash` | 없음 |
+| 되돌리기 | `andrive_restore` | `restore <묶음>` | 없음, 덮어쓰기 거절 |
+| Finder 볼륨 상태 | `andrive_volume_status` | `status` | 없음 |
 
 - 명령줄 관례: 기계가 읽는 `--json`, 묻느라 멈추지 않는 실행, 결과별 종료 코드
 - 이름이 겹칠 때: 기본은 덮어쓰지 않고 이유 반환
@@ -167,7 +167,7 @@ macOS 27.2.1과 Command Line Tools만으로, 서명 인증서 없이 만드는 �
 - 취소나 무응답: 삭제와 덮어쓰기 실행 안 함
 - 도구 표시: 읽기 전용과 되돌릴 수 없는 작업을 MCP 주석으로 구분
 
-AI가 `confirm: true`를 넘겨도 사람이 화면에서 눌러야 하고, 앱이 꺼져 있으면 거절한다. 단, 셸을 쓸 수 있는 AI가 `hafs rm --confirm`이나 adb를 직접 실행하면 이 확인을 거치지 않는다.
+AI가 `confirm: true`를 넘겨도 사람이 화면에서 눌러야 하고, 앱이 꺼져 있으면 거절한다. 단, 셸을 쓸 수 있는 AI가 `andrive rm --confirm`이나 adb를 직접 실행하면 이 확인을 거치지 않는다.
 
 ## 결정한 방식
 

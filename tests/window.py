@@ -12,15 +12,15 @@ if not SERIAL.startswith("emulator-"): sys.exit("에뮬레이터에서만 시험
 SHOTS = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else None
 PARTS = sys.argv[3:] or ["names", "screens", "tray", "refused", "folder"]
 HERE = os.path.dirname(os.path.abspath(__file__))
-NAME, VERSION, DEVICE = "Hossam Android Drive", "0.1.8", "예시 태블릿"
+NAME, VERSION, DEVICE = "말랑말랑 Andrive", "0.2.0", "예시 태블릿"
 BUILT = os.path.abspath(f"{HERE}/../dist/{NAME}.app")
-ZIP = os.path.abspath(f"{HERE}/../dist/{NAME.replace(' ', '-')}-{VERSION}.zip")
+ZIP = os.path.abspath(f"{HERE}/../dist/Mallang-Andrive-{VERSION}.zip")
 ADB = os.path.expanduser("~/Library/Android/sdk/platform-tools/adb")
 HOME = os.path.expanduser("~/hafs-test-home"); POINT = f"{HOME}/hafs/Phone"; SUPPORT = f"{HOME}/Library/Application Support/hafs"
 ENV = {**os.environ, "CFFIXED_USER_HOME": HOME}
 FOLDER = "hafs-window"; ROOT = f"/sdcard/{FOLDER}"
 WORK = tempfile.mkdtemp(prefix="hafs-", dir="/tmp")
-APP = f"{WORK}/{NAME}.app"; HAFS = f"{APP}/Contents/MacOS/hafs"; TEST_ID = "io.github.leekh4232.hossam-android-drive.test"
+APP = f"{WORK}/{NAME}.app"; HAFS = f"{APP}/Contents/MacOS/andrive"; TEST_ID = "io.github.leekh4232.hossam-android-drive.test"
 REGULAR, ACCESSORY = "0", "1" # Dock에 보임, 보이지 않음
 passed = failed = 0
 pid = None
@@ -136,8 +136,8 @@ class Mcp:
     def __init__(self): self.process = subprocess.Popen([HAFS, "mcp", "--serial", SERIAL], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=ENV)
     def send(self, method, **params): self.process.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}) + "\n"); self.process.stdin.flush()
     def answer(self): return json.loads(self.process.stdout.readline())["result"]
-    def delete(self, *paths): self.send("tools/call", name="hafs_delete", arguments={"paths": paths, "confirm": True})
-    def status(self): self.send("tools/call", name="hafs_volume_status", arguments={}); return self.answer()["structuredContent"]
+    def delete(self, *paths): self.send("tools/call", name="andrive_delete", arguments={"paths": paths, "confirm": True})
+    def status(self): self.send("tools/call", name="andrive_volume_status", arguments={}); return self.answer()["structuredContent"]
 
 
 def same_status(name, mcp):
@@ -175,7 +175,7 @@ def screens(look):
     check("끊겼다가 저절로 다시 연결", wait(lambda: state()["unsent"] > 0, 10) and wait(lambda: state()["phase"] == "connected", 30)); shot("unsent", look)
     if look == "light":
         now, text = same_status("보내지 못한 파일", mcp)
-        check("남은 파일 수와 다시 보내는 방법", f"맥에 남은 파일 {now['unsent']}개" in text and "hafs resend" in text and "이어서 보내기" in text and "모두 예시" not in text, text)
+        check("남은 파일 수와 다시 보내는 방법", f"맥에 남은 파일 {now['unsent']}개" in text and "andrive resend" in text and "이어서 보내기" in text and "모두 예시" not in text, text)
         check("화면과 답에 옛 표현 없음", "휴대폰" not in ui("texts") + text + hafs("--help"))
     hafs("resend")
     if look == "light":
@@ -193,7 +193,7 @@ def screens(look):
 
 def launch(how): return int(ui("open", APP, HOME, how, "app", "--serial", SERIAL, "--test-folder", FOLDER, "--adb", "/none", "--appearance", "light") or 0)
 def shown(on): return wait(lambda: bool(ui("window")) == on and ui("dock") == (REGULAR if on else ACCESSORY), 8)
-def running(): return "hafs" in sh("/bin/ps", "-p", str(pid), "-o", "comm=")
+def running(): return "andrive" in sh("/bin/ps", "-p", str(pid), "-o", "comm=")
 
 
 def names():
@@ -202,7 +202,7 @@ def names():
     mcp = Mcp(); mcp.send("initialize", protocolVersion="2025-11-25"); told = mcp.answer()["serverInfo"]; mcp.process.terminate()
     check("MCP가 알리는 이름과 판", (told["title"], told["version"]) == (NAME, VERSION), told)
     sh("/usr/bin/ditto", "-x", "-k", ZIP, f"{WORK}/zip"); out = f"{WORK}/zip/{NAME}.app"
-    check("압축을 풀어도 서명과 실행 권한 유지", subprocess.run(["/usr/bin/codesign", "--verify", "--strict", out]).returncode == 0 and os.access(f"{out}/Contents/MacOS/hafs", os.X_OK))
+    check("압축을 풀어도 서명과 실행 권한 유지", subprocess.run(["/usr/bin/codesign", "--verify", "--strict", out]).returncode == 0 and os.access(f"{out}/Contents/MacOS/andrive", os.X_OK))
     check("login status", "로그인할 때 열기:" in hafs("login", "status"), hafs("login", "status"))
 
 

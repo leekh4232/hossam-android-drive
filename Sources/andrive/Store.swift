@@ -254,7 +254,7 @@ final class Store {
         let name = name.precomposedStringWithCanonicalMapping
         guard !name.isEmpty, name != ".", name != ".." else { throw NFSStatus.inval }
         guard !name.unicodeScalars.contains(where: Self.refused) else {
-            hafs.log("기기가 받지 않는 문자(\" * : < > ? \\ | 와 줄바꿈 등)가 이름에 있어 거절함: \(name.debugDescription)")
+            andrive.log("기기가 받지 않는 문자(\" * : < > ? \\ | 와 줄바꿈 등)가 이름에 있어 거절함: \(name.debugDescription)")
             throw NFSStatus.inval
         }
         guard name.utf8.count <= 255 else { throw NFSStatus.nametoolong }
@@ -294,7 +294,7 @@ final class Store {
     private func checkAccess(_ dir: Node, _ name: String) throws {
         let path = lock.sync { self.path(dir) + "/" + name }
         guard Access.allows(path) else {
-            hafs.log("시스템 파일이나 앱 내부 파일의 이름이라 거절함: \(path)")
+            andrive.log("시스템 파일이나 앱 내부 파일의 이름이라 거절함: \(path)")
             if !Self.systemNames.contains(name), !isHelper(name, in: dir) { refuse(dir, name, .hidden) }
             // 만들지 않고 성공으로 답하면, Finder의 「옮기기」가 하나뿐인 원본을 지운다. acces면 Finder가 관리자 암호를 묻는다.
             throw NFSStatus.inval
@@ -373,7 +373,7 @@ final class Store {
     @discardableResult
     private func phone<T>(_ body: () throws -> T) throws -> T {
         do { return try body() } catch let status as NFSStatus { throw status } catch {
-            hafs.log("오류: \(error)")
+            andrive.log("오류: \(error)")
             throw NFSStatus.io
         }
     }
@@ -495,7 +495,7 @@ final class Store {
             dropRead(toFit: node.size)
             if try !fits() { dropRead(toFit: .max) }
             guard try fits() else {
-                hafs.log("맥의 남은 공간이 모자라 받지 않음: \(node.name)")
+                andrive.log("맥의 남은 공간이 모자라 받지 않음: \(node.name)")
                 onMacFull(node.name)
                 throw NFSStatus.io
             }
@@ -608,7 +608,7 @@ final class Store {
     }
 
     private func touch(_ path: String, _ time: Date) {
-        do { try adb.shell("touch -c -m -d @\(time.phoneTime) -- \"$1\"", [path]) } catch { hafs.log("수정 시각을 바꾸지 못함: \(error)") }
+        do { try adb.shell("touch -c -m -d @\(time.phoneTime) -- \"$1\"", [path]) } catch { andrive.log("수정 시각을 바꾸지 못함: \(error)") }
     }
 
     /// 여기서는 맥의 임시 보관까지만 끝난다. 기기 저장은 뒤이어 하고 따로 알린다.
@@ -755,7 +755,7 @@ final class Store {
 
     /// 이름이나 폴더가 바뀌면 그 안의 보내기 전인 파일에 새 자리를 적는다.
     private func relabel(_ node: Node) {
-        do { try label(node) } catch { hafs.log("임시 파일에 새 자리를 적지 못함: \(node.name)") }
+        do { try label(node) } catch { andrive.log("임시 파일에 새 자리를 적지 못함: \(node.name)") }
         node.children?.values.forEach(relabel)
     }
 
@@ -809,7 +809,7 @@ final class Store {
         }
         do {
             try check()
-            hafs.log("보내는 중: \(name) (\(sizeText(size)))")
+            andrive.log("보내는 중: \(name) (\(sizeText(size)))")
             parts.add(part)
             let digest = try adb.send(size: size, to: part, mtime: mtime.phoneTime, read: staged.file.read) { sent in
                 lock.sync { staged.sent = sent; sentBytes += 1 }
@@ -844,7 +844,7 @@ final class Store {
                 batchBytes += size
                 recent.insert(Transfer(id: "\(node.id)", name: name, state: .done, done: size, size: size), at: 0)
                 if recent.count > Self.shown { recent.removeLast() }
-                hafs.log("기기 저장 완료: \(final) (\(sizeText(size)))")
+                andrive.log("기기 저장 완료: \(final) (\(sizeText(size)))")
             }
         } catch {
             let changed = (try? check()) == nil // 보내는 사이 바뀌었으면 실패로 세지 않고 처음부터 다시 보낸다.
@@ -856,7 +856,7 @@ final class Store {
                 staged.sent = 0
                 if changed { return }
                 staged.attempts += 1
-                hafs.log("보내기 실패(\(staged.attempts)번째): \(name): \(error)")
+                andrive.log("보내기 실패(\(staged.attempts)번째): \(name): \(error)")
                 if staged.attempts >= 3 { staged.failure = "\(error)" }
             }
         }
@@ -951,7 +951,7 @@ final class Store {
                 try node.staged!.file.moveOut(to: (whole ? folder : doubtful).appendingPathComponent(relative))
                 if whole { kept.whole += 1 } else { kept.doubtful += 1 }
             } catch {
-                hafs.log("옮기지 못함: \(relative): \(error)")
+                andrive.log("옮기지 못함: \(relative): \(error)")
                 kept.stuck += 1
             }
         }

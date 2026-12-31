@@ -2,7 +2,7 @@
 import PackageDescription
 
 let package = Package(
-    name: "hafs",
+    name: "andrive",
     platforms: [.macOS(.v13)],
-    targets: [.executableTarget(name: "hafs")]
+    targets: [.executableTarget(name: "andrive")]
 )

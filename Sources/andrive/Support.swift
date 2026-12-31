@@ -188,7 +188,7 @@ final class LocalFile {
 
     private func opened<T>(_ flags: Int32, _ body: (Int32) throws -> T) throws -> T {
         let fd = open(lock.sync { path }, flags)
-        guard fd >= 0 else { hafs.log("임시 파일을 열지 못함: \(String(cString: strerror(errno)))"); throw NFSStatus.io }
+        guard fd >= 0 else { andrive.log("임시 파일을 열지 못함: \(String(cString: strerror(errno)))"); throw NFSStatus.io }
         defer { close(fd) }
         return try body(fd)
     }
@@ -297,7 +297,7 @@ final class LocalFile {
 
 /// 정해진 시간 안에 끝나지 않는 명령을 기다리지 않는다. 출력은 파일로 받아 파이프 때문에 멈추는 일을 막는다.
 func run(_ path: String, _ arguments: [String], timeout: TimeInterval) -> (status: Int32, output: String) {
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent("hafs-\(randomHex(8))")
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("andrive-\(randomHex(8))")
     FileManager.default.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600])
     defer { try? FileManager.default.removeItem(at: url) }
     guard let output = try? FileHandle(forWritingTo: url) else { return (-1, "출력 파일을 만들지 못함") }

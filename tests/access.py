@@ -15,7 +15,7 @@ from nfs_client import *
 SERIAL, WHAT = sys.argv[1:3]
 assert SERIAL.startswith("emulator-"), "에뮬레이터에서만 할 수 있음"
 HERE = os.path.dirname(os.path.abspath(__file__))
-HAFS = os.path.join(HERE, "../.build/release/hafs")
+HAFS = os.path.join(HERE, "../.build/release/andrive")
 ADB = os.path.expanduser("~/Library/Android/sdk/platform-tools/adb")
 UNSENT = f"{HOME}/hafs/unsent/1000000000-{SERIAL.replace('-', '')}"
 WORK = tempfile.mkdtemp(prefix="hafs-", dir="/tmp")
@@ -83,24 +83,24 @@ def commands():
     ways = {"ls": lambda p: cli("ls", p), "pull": lambda p: cli("pull", p, got), "push": lambda p: cli("push", file, p), "push --overwrite": lambda p: cli("push", "--overwrite", file, p),
             "mkdir": lambda p: cli("mkdir", p), "mkdir 그 안에": lambda p: cli("mkdir", p + "/새것"), "mv 꺼내기": lambda p: cli("mv", p, f"{BASE}/꺼냄"), "mv 넣기": lambda p: cli("mv", f"{BASE}/a.txt", p),
             "mv 그 안에": lambda p: cli("mv", f"{BASE}/a.txt", p + "/a.txt"), "mv 폴더 넣기": lambda p: cli("mv", f"{BASE}/sub", p), "rm": lambda p: cli("rm", p, "--recursive", "--confirm"),
-            "MCP list": lambda p: tool("hafs_list_files", path=p), "MCP pull": lambda p: tool("hafs_pull", phone_paths=[p], mac_folder=got), "MCP push": lambda p: tool("hafs_push", mac_paths=[file], phone_folder=p, overwrite=True),
-            "MCP mkdir": lambda p: tool("hafs_make_folder", path=p), "MCP 꺼내기": lambda p: tool("hafs_move", path=p, new_path=f"{BASE}/꺼냄"), "MCP 넣기": lambda p: tool("hafs_move", path=f"{BASE}/a.txt", new_path=p),
-            "MCP delete": lambda p: tool("hafs_delete", paths=[p], recursive=True, confirm=True)}
+            "MCP list": lambda p: tool("andrive_list_files", path=p), "MCP pull": lambda p: tool("andrive_pull", phone_paths=[p], mac_folder=got), "MCP push": lambda p: tool("andrive_push", mac_paths=[file], phone_folder=p, overwrite=True),
+            "MCP mkdir": lambda p: tool("andrive_make_folder", path=p), "MCP 꺼내기": lambda p: tool("andrive_move", path=p, new_path=f"{BASE}/꺼냄"), "MCP 넣기": lambda p: tool("andrive_move", path=f"{BASE}/a.txt", new_path=p),
+            "MCP delete": lambda p: tool("andrive_delete", paths=[p], recursive=True, confirm=True)}
     for name, way in ways.items():
         # 「/」와 「//」는 맨 위 폴더가 아니라 기기 전체이므로 역시 거절해야 한다. MCP는 한 연결로 차례대로 묻는다.
         with ThreadPoolExecutor(1 if name.startswith("MCP") else 6) as pool: results = list(zip(BLOCKED, pool.map(way, BLOCKED)))
         bad = [(p, out[1]) for p, out in results if out[0] == 0 or "secret" in out[1].replace("secret.txt", "")]
         check(f"{name}: {len(BLOCKED)}가지 모두 거절", not bad, bad)
     os.mkdir(f"{WORK}/Android"); open(f"{WORK}/Android/x.txt", "w").write("x"); os.mkdir(f"{WORK}/.숨김"); open(f"{WORK}/.env", "w").write("x")
-    check("맨 위로 Android 폴더 넣기 거절", cli("push", f"{WORK}/Android", "")[0] and cli("push", "--overwrite", f"{WORK}/Android", "/sdcard/")[0] and tool("hafs_push", mac_paths=[f"{WORK}/Android"], phone_folder="/sdcard")[0])
+    check("맨 위로 Android 폴더 넣기 거절", cli("push", f"{WORK}/Android", "")[0] and cli("push", "--overwrite", f"{WORK}/Android", "/sdcard/")[0] and tool("andrive_push", mac_paths=[f"{WORK}/Android"], phone_folder="/sdcard")[0])
     check("숨은 파일 직접 넣기 거절", cli("push", f"{WORK}/.env", BASE)[0] and cli("push", f"{WORK}/.숨김", "")[0])
-    cli("mkdir", f"{BASE}/Android"); check("아래 폴더의 Android를 맨 위로 옮기기 거절", cli("mv", f"{BASE}/Android", "/sdcard")[0] and cli("mv", f"{BASE}/Android", "")[0] and tool("hafs_move", path=f"{BASE}/Android", new_path="/sdcard")[0])
+    cli("mkdir", f"{BASE}/Android"); check("아래 폴더의 Android를 맨 위로 옮기기 거절", cli("mv", f"{BASE}/Android", "/sdcard")[0] and cli("mv", f"{BASE}/Android", "")[0] and tool("andrive_move", path=f"{BASE}/Android", new_path="/sdcard")[0])
     check("시험 폴더 이름으로 우회 거절", all(cli("ls", "--test-folder", n)[0] for n in ("Android", "android", f"And{ZW}roid", "..", ".hafsguard")))
     check("가져온 것 없음", os.listdir(got) == [], os.listdir(got)); check("막힌 곳 그대로", snapshot() == before)
     top = json.loads(cli("ls")[1])["items"]; names = [i["name"] for i in top]
     check("맨 위 목록에 안 보임", "Download" in names and not [n for n in names if n.startswith(".") or n.lower() == "android"], names)
     names = [i["name"] for i in json.loads(cli("ls", BASE)[1])["items"]]; check("숨은 항목과 바로 가기가 안 보임", names == ["Android", "a.txt", "sub", "swap"], names)
-    names = [i["name"] for i in json.loads(tool("hafs_list_files", path=BASE)[1])["items"]]; check("MCP 목록도 같음", names == ["Android", "a.txt", "sub", "swap"], names)
+    names = [i["name"] for i in json.loads(tool("andrive_list_files", path=BASE)[1])["items"]]; check("MCP 목록도 같음", names == ["Android", "a.txt", "sub", "swap"], names)
 
     # 허용된 폴더의 기본 작업
     for folder in ("DCIM", "Pictures", "Download", "Documents", "Music", "Movies", ""):
@@ -234,7 +234,7 @@ try:
         dog = isolated.watchdog(400, 20)
         mode = {"nfs": ["start", "--all", "--no-mount"], "mounted": ["start", "--all"]}.get(WHAT)
         server = subprocess.Popen([HAFS, *mode, "--serial", SERIAL], stdout=log, stderr=log, stdin=subprocess.DEVNULL) if mode else \
-            quiet.opened(glob.glob(f"{HERE}/../dist/*.app/Contents/MacOS/hafs")[0], "--adb", "/none", "--hidden", "--test-answer", "yes", "--serial", SERIAL)
+            quiet.opened(glob.glob(f"{HERE}/../dist/*.app/Contents/MacOS/andrive")[0], "--adb", "/none", "--hidden", "--test-answer", "yes", "--serial", SERIAL)
         ready = {"nfs": lambda: "서버만 켰습니다" in open("/tmp/hafs-access.log").read(), "mounted": mounted, "app": lambda: json.loads(hafs("status", "--json"))["phase"] == "connected"}[WHAT]
         check("전체 연결", wait(ready))
     if WHAT == "nfs": port, path = re.search(r"포트 (\d+) 경로 (.+)", open("/tmp/hafs-access.log").read()).groups(); nfs((int(port), path))

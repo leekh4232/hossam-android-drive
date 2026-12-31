@@ -130,12 +130,12 @@ final class AppModel: ObservableObject {
     }
 }
 
-/// 로그인할 때 열기. 설정 화면과 `hafs login`이 함께 쓴다.
+/// 로그인할 때 열기. 설정 화면과 `andrive login`이 함께 쓴다.
 enum LoginItem {
     /// 켜 달라고 했는지. macOS의 허용을 기다리는 동안에도 끌 수 있어야 한다.
     static var isRequested: Bool { [.enabled, .requiresApproval].contains(SMAppService.mainApp.status) }
     static var needsApproval: Bool { SMAppService.mainApp.status == .requiresApproval }
-    static let approval = "시스템 설정의 「일반 > 로그인 항목 및 확장 프로그램」에서 \(appName)을 허용해야 켜집니다."
+    static let approval = "시스템 설정의 「일반 > 로그인 항목 및 확장 프로그램」에서 \(appName)를 허용해야 켜집니다."
 
     static func set(_ on: Bool) throws {
         if on == isRequested { return }
@@ -143,8 +143,8 @@ enum LoginItem {
     }
 
     static func command(_ arguments: [String]) throws {
-        guard arguments.count == 1, ["on", "off", "status"].contains(arguments[0]) else { throw Failure("hafs login on, off, status 가운데 하나를 쓰세요.", code: 2) }
-        guard Bundle.main.bundlePath.hasSuffix(".app") else { throw Failure("앱 안에 든 hafs로 실행하세요: \"/Applications/\(appName).app/Contents/MacOS/hafs\" login \(arguments[0])") }
+        guard arguments.count == 1, ["on", "off", "status"].contains(arguments[0]) else { throw Failure("andrive login on, off, status 가운데 하나를 쓰세요.", code: 2) }
+        guard Bundle.main.bundlePath.hasSuffix(".app") else { throw Failure("앱 안에 든 andrive로 실행하세요: \"/Applications/\(appName).app/Contents/MacOS/andrive\" login \(arguments[0])") }
         if arguments[0] != "status" { try set(arguments[0] == "on") }
         switch SMAppService.mainApp.status {
         case .enabled: print("로그인할 때 열기: 켬")
@@ -293,7 +293,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     @objc private func openFinder() { model.openFinder() }
-    @objc private func openManual() { NSWorkspace.shared.open(URL(string: "https://hossam.kr/apps/hossam-android-drive/manual.html")!) }
+    @objc private func openManual() { NSWorkspace.shared.open(URL(string: "https://hossam.kr/apps/mallang-andrive/manual.html")!) }
     @objc private func quit() { NSApp.terminate(nil) }
     @objc private func eject() {
         if model.now.isBusy { showWindow() } // 전송 중이면 창에서 묻는다.
@@ -341,7 +341,7 @@ func startApp(_ arguments: [String]) throws {
     let hub = Hub(config)
     do { try Control.serve(hub.serve) } catch {
         let alert = NSAlert()
-        alert.messageText = "\(appName)을 열지 못했습니다"
+        alert.messageText = "\(appName)를 열지 못했습니다"
         alert.informativeText = "\(error)"
         alert.runModal()
         exit(1)
