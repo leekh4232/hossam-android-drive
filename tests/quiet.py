@@ -115,7 +115,7 @@ PATCH = [("Mounter.swift", "static func mount(_ source: String, port: UInt16, hi
 
 def build():
     """시험용 앱의 실행 파일"""
-    folder = f"{TOP}/.build/quiet"; shutil.rmtree(folder, ignore_errors=True); shutil.copytree(f"{TOP}/Sources/hafs", folder)
+    folder = f"{TOP}/.build/quiet"; shutil.rmtree(folder, ignore_errors=True); shutil.copytree(f"{TOP}/Sources/andrive", folder)
     for name, after, added in PATCH:
         text = open(f"{folder}/{name}").read(); assert text.count(after) == 1, after
         open(f"{folder}/{name}", "w").write(text.replace(after, after + added))
@@ -123,8 +123,8 @@ def build():
         text = open(f"{folder}/{name}").read(); assert old in text, old
         open(f"{folder}/{name}", "w").write(text.replace(old, new))
     open(f"{folder}/Quiet.swift", "w").write(HOOK)
-    subprocess.run(["/usr/bin/swiftc", "-O", "-suppress-warnings", *glob.glob(f"{folder}/*.swift"), "-o", f"{folder}/hafs"], check=True)
-    return f"{folder}/hafs"
+    subprocess.run(["/usr/bin/swiftc", "-O", "-suppress-warnings", *glob.glob(f"{folder}/*.swift"), "-o", f"{folder}/andrive"], check=True)
+    return f"{folder}/andrive"
 
 
 class Quiet(subprocess.Popen):
@@ -138,11 +138,11 @@ class Opened:
     def __init__(self, pid): self.pid = pid
     def send_signal(self, number): os.kill(self.pid, number)
     def terminate(self): self.send_signal(signal.SIGTERM)
-    def poll(self): return None if "hafs" in subprocess.run(["/bin/ps", "-p", str(self.pid), "-o", "comm="], capture_output=True, text=True).stdout else 0
+    def poll(self): return None if "andrive" in subprocess.run(["/bin/ps", "-p", str(self.pid), "-o", "comm="], capture_output=True, text=True).stdout else 0
     def wait(self, timeout):
         end = time.time() + timeout
         while self.poll() is None:
-            if time.time() > end: raise subprocess.TimeoutExpired("hafs", timeout)
+            if time.time() > end: raise subprocess.TimeoutExpired("andrive", timeout)
             time.sleep(0.1)
         subprocess.run(["/usr/bin/defaults", "delete", TEST_ID], capture_output=True)
         return 0
@@ -150,7 +150,7 @@ class Opened:
 
 def opened(hafs, *args, env=None):
     """설치해 쓰고 있는 앱과 섞이지 않게 사본의 ID를 바꾸어 연다."""
-    app = f"{isolated.HOME}/app/Hossam Android Drive.app"; tool = f"{isolated.HOME}/app/open"
+    app = f"{isolated.HOME}/app/말랑말랑 Andrive.app"; tool = f"{isolated.HOME}/app/open"
     if not os.path.exists(app):
         subprocess.run(["/usr/bin/ditto", hafs[:hafs.index(".app/") + 4], app], check=True)
         info = plistlib.load(open(f"{app}/Contents/Info.plist", "rb")); info["CFBundleIdentifier"] = TEST_ID; plistlib.dump(info, open(f"{app}/Contents/Info.plist", "wb"))

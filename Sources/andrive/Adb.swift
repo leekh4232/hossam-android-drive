@@ -36,7 +36,7 @@ final class Adb {
         guard let adbPath = findAdb(given) else {
             throw Failure("기기와 통신하는 adb가 이 맥에 없습니다. 터미널에서 brew install --cask android-platform-tools 를 실행하거나, https://developer.android.com/tools/releases/platform-tools 에서 받아 푼 platform-tools 폴더를 \(appName) 앱 옆에 두세요. 설치하면 저절로 다시 찾습니다.")
         }
-        let result = hafs.run(adbPath, ["start-server"], timeout: 15)
+        let result = andrive.run(adbPath, ["start-server"], timeout: 15)
         guard result.status == 0, (try? Socket.connect(port: port)) != nil else {
             throw Failure("adb 서버를 켜지 못했습니다: \(result.output)")
         }

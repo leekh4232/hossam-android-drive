@@ -1,11 +1,11 @@
-# Hossam Android Drive
+# 말랑말랑 Andrive
 
 안드로이드 기기를 USB로 꽂으면 그 안의 파일을 맥 Finder의 폴더(`~/hafs/Phone`)로 보여 주는 macOS 앱임. 휴대폰과 태블릿에서 쓰며, 기기에 따로 설치할 앱은 없음
 
-- 소개 페이지: <https://hossam.kr/apps/hossam-android-drive/>
-- 그림으로 따라 하는 사용법: <https://hossam.kr/apps/hossam-android-drive/manual.html>
-- 앱에서 사용법 열기(0.1.1부터): 화면 맨 위의 「도움말」 > 「Hossam Android Drive 사용법」, 또는 메뉴 막대의 케이블 모양 아이콘 > 「사용법」
-- 내려받기: [최신 릴리스](https://github.com/leekh4232/hossam-android-drive/releases/latest)
+- 소개 페이지: <https://hossam.kr/apps/mallang-andrive/>
+- 그림으로 따라 하는 사용법: <https://hossam.kr/apps/mallang-andrive/manual.html>
+- 앱에서 사용법 열기(0.1.1부터): 화면 맨 위의 「도움말」 > 「말랑말랑 Andrive 사용법」, 또는 메뉴 막대의 케이블 모양 아이콘 > 「사용법」
+- 내려받기: [최신 릴리스](https://github.com/leekh4232/mallang-andrive/releases/latest)
 
 ![파일을 보내는 중인 앱 창](docs/app/transfer-light.png)
 
@@ -17,7 +17,7 @@
 - 전송 중 케이블이 빠졌을 때 남은 파일을 맥에 보관하고, 다시 꽂으면 이어서 보내기
 - 숨은 항목이 든 폴더를 앱에서 골라 넣기
 - 지운 파일을 기기의 보관함에 두고 되돌리기. 기기에 저장되기 전에 지운 파일은 제외
-- 터미널 명령 `hafs`와 AI 프로그램용 MCP 서버
+- 터미널 명령 `andrive`와 AI 프로그램용 MCP 서버
 - 창을 닫으면 Dock에서 사라지고 메뉴 막대에서 계속 동작
 
 ## 필요한 것
@@ -59,22 +59,29 @@ USB 디버깅을 허용한 컴퓨터는 기기의 파일과 설정을 다룰 수
 이어서 앱을 설치함. 서명이 없는 앱이라 처음 열기 전에 둘째 명령을 한 번 실행함. 이 명령은 macOS의 확인 절차를 건너뛰므로 이 방법으로 받은 앱에만 써야 함. 앱이 쓰는 `adb`도 함께 설치됨
 
 ```sh
-brew install --cask leekh4232/tap/hossam-android-drive
-xattr -dr com.apple.quarantine "/Applications/Hossam Android Drive.app"
+brew install --cask leekh4232/tap/mallang-andrive
+xattr -dr com.apple.quarantine "/Applications/말랑말랑 Andrive.app"
 ```
 
 직접 받은 앱이 「응용 프로그램」 폴더에 있으면 설치가 멈춤. 앱을 끝내고 휴지통으로 옮긴 뒤 다시 설치함. 설정은 남음
 
 ### 업데이트와 삭제
 
-- 맥 업데이트: 앱을 끝낸 뒤 `brew update`, `brew upgrade --cask hossam-android-drive` 실행. 맥이 다시 막으면 `xattr` 명령 재실행
-- 맥 삭제: `brew uninstall --cask hossam-android-drive`
+- 맥 업데이트: 앱을 끝낸 뒤 `brew update`, `brew upgrade --cask mallang-andrive` 실행. 맥이 다시 막으면 `xattr` 명령 재실행
+- 맥 삭제: `brew uninstall --cask mallang-andrive`
 
 지우기 전에 「로그인할 때 열기」를 끄고 앱을 끝냄. 설정은 지워지지 않음
 
+0.1.8 이하에서 올릴 때는 아래 순서로 함. 설정과 보내지 못한 파일은 그대로 이어짐
+
+1. 앱의 「설정」에서 「로그인할 때 열기」를 끄고 앱 끝내기
+2. Homebrew로 설치했으면 위의 맥 업데이트 명령 실행. 직접 내려받았으면 「응용 프로그램」의 `Hossam Android Drive.app`을 지우고 새로 내려받기
+3. 「로그인할 때 열기」를 쓰던 경우 새 앱에서 다시 켜기
+4. 터미널 별칭과 AI 프로그램의 설정에 적은 앱 경로를 아래 「터미널에서 쓰기」와 「AI 프로그램에 연결」의 경로로 바꾸기. AI 프로그램에 `hossam-android-drive`로 넣은 항목은 지우기
+
 ### 직접 내려받기
 
-1. 릴리스의 `Hossam-Android-Drive-0.1.8.zip`을 풀어 「응용 프로그램」 폴더로 이동
+1. 릴리스의 `Mallang-Andrive-0.2.0.zip`을 풀어 「응용 프로그램」 폴더로 이동
 2. 앱 열기. 애플의 공증을 받지 않아 처음에는 macOS가 막음
 3. 시스템 설정의 「개인정보 보호 및 보안」에서 「그래도 열기」 선택
 
@@ -91,16 +98,16 @@ xattr -dr com.apple.quarantine "/Applications/Hossam Android Drive.app"
 - 카드 폴더 자체의 이름 바꾸기와 삭제: 거절
 - 카드가 빠지거나 쓰기가 거부될 때: 카드로 보내던 파일만 실패하고 맥에 보관
 
-**Finder는 내장 저장 공간의 남은 용량보다 큰 파일을 카드에 넣지 않음.** 이런 파일은 카드의 남은 용량을 보는 「폴더 넣기」나 `hafs push`로 넣음
+**Finder는 내장 저장 공간의 남은 용량보다 큰 파일을 카드에 넣지 않음.** 이런 파일은 카드의 남은 용량을 보는 「폴더 넣기」나 `andrive push`로 넣음
 
 ## 케이블을 뽑기 전
 
 **Finder의 복사가 끝난 것은 기기에 저장이 끝난 것이 아님.** Finder는 맥의 임시 보관까지만 알고, 앱이 뒤이어 기기로 보냄
 
-- 확인: 앱의 「전송」이나 `hafs status`
-- 꺼내기: 앱이나 메뉴 막대의 「꺼내기」 또는 `hafs stop`
+- 확인: 앱의 「전송」이나 `andrive status`
+- 꺼내기: 앱이나 메뉴 막대의 「꺼내기」 또는 `andrive stop`
 - 저장 완료의 뜻: 보낸 내용을 기기의 저장 장치에서 다시 읽어 원본과 같은 것을 확인한 상태
-- 보내지 못한 파일: `~/hafs/unsent`에 보관. 다시 꽂은 뒤 앱의 「이어서 보내기」나 `hafs resend`로 전송
+- 보내지 못한 파일: `~/hafs/unsent`에 보관. 다시 꽂은 뒤 앱의 「이어서 보내기」나 `andrive resend`로 전송
 - 다 복사되지 않았을 수 있는 파일: 복사 도중에 연결이 끝난 파일. `~/hafs/unsent`에서 이름 끝에 「다 복사되지 않았을 수 있음」이 붙은 폴더에 따로 보관하고 이어서 보내지 않음. 원본과 견주어 본 뒤 다시 넣기
 - 앱이 갑자기 끝났을 때: 다음에 켜면 남은 파일을 `~/hafs/unsent`로 옮기고 앱에 알림
 - 맥의 공간: 기기로 보내기 전에 맥에 잠시 보관하므로 넣을 크기에 500MB를 더한 여유 필요. 모자라면 복사를 멈추고 알림. 가져올 때도 파일 하나만큼의 사본과 여유 공간(10MB 미만은 50MB, 그 밖은 500MB) 필요
@@ -108,27 +115,27 @@ xattr -dr com.apple.quarantine "/Applications/Hossam Android Drive.app"
 
 ## 터미널에서 쓰기
 
-앱 안에 든 실행 파일을 그대로 씀. 아래처럼 별칭을 두면 `hafs`로 짧게 부를 수 있음
+앱 안에 든 실행 파일을 그대로 씀. 아래처럼 별칭을 두면 `andrive`로 짧게 부를 수 있음
 
 ```sh
-alias hafs='"/Applications/Hossam Android Drive.app/Contents/MacOS/hafs"'
+alias andrive='"/Applications/말랑말랑 Andrive.app/Contents/MacOS/andrive"'
 ```
 
-앱이 켜져 있으면 앱의 연결을 함께 쓰고, 꺼져 있으면 직접 연결함. 경로는 `/sdcard` 기준이며, SD 카드는 `"SD 카드 1234-ABCD/DCIM"`처럼 씀
+실행 파일 옆의 `hafs`도 같은 명령임. 앱이 켜져 있으면 앱의 연결을 함께 쓰고, 꺼져 있으면 직접 연결함. 경로는 `/sdcard` 기준이며, SD 카드는 `"SD 카드 1234-ABCD/DCIM"`처럼 씀
 
 ```sh
-hafs status                           # 저장이 끝났는지, 보내지 못한 파일이 있는지
-hafs resend                           # 보내지 못한 파일 다시 보내기
-hafs stop                             # 남은 전송을 마치고 꺼내기
-hafs ls DCIM --limit 20
-hafs push ~/Downloads/a.pdf Download
-hafs pull DCIM/Camera ~/Desktop
-hafs rm Download/a.pdf --confirm      # 보관함으로 이동
-hafs trash                            # 보관함 보기
-hafs login on                         # 로그인할 때 앱 열기. off, status도 사용
+andrive status                           # 저장이 끝났는지, 보내지 못한 파일이 있는지
+andrive resend                           # 보내지 못한 파일 다시 보내기
+andrive stop                             # 남은 전송을 마치고 꺼내기
+andrive ls DCIM --limit 20
+andrive push ~/Downloads/a.pdf Download
+andrive pull DCIM/Camera ~/Desktop
+andrive rm Download/a.pdf --confirm      # 보관함으로 이동
+andrive trash                            # 보관함 보기
+andrive login on                         # 로그인할 때 앱 열기. off, status도 사용
 ```
 
-모든 명령은 `hafs help`에 있음. `--json`을 붙이면 기계가 읽는 결과가 나옴
+모든 명령은 `andrive help`에 있음. `--json`을 붙이면 기계가 읽는 결과가 나옴
 
 ## AI 프로그램에 연결
 
@@ -137,8 +144,8 @@ MCP를 지원하는 AI 프로그램에 아래 설정을 넣음
 ```json
 {
   "mcpServers": {
-    "hossam-android-drive": {
-      "command": "/Applications/Hossam Android Drive.app/Contents/MacOS/hafs",
+    "mallang-andrive": {
+      "command": "/Applications/말랑말랑 Andrive.app/Contents/MacOS/andrive",
       "args": ["mcp"]
     }
   }
@@ -147,7 +154,7 @@ MCP를 지원하는 AI 프로그램에 아래 설정을 넣음
 
 - 삭제와 덮어쓰기: 앱 창에서 사람이 단추를 눌러야 실행. 앱이 꺼져 있으면 거절
 - AI 제어 끄기: 앱의 「설정」에서 「AI 제어 허용」 끄기. 끄면 기기 목록과 상태도 알려 주지 않음
-- **막지 못하는 것**: 셸을 쓸 수 있는 AI가 `hafs rm --confirm`이나 `adb`를 직접 실행하는 경우
+- **막지 못하는 것**: 셸을 쓸 수 있는 AI가 `andrive rm --confirm`이나 `adb`를 직접 실행하는 경우
 
 ## 막아 둔 것
 
@@ -163,7 +170,7 @@ MCP를 지원하는 AI 프로그램에 아래 설정을 넣음
 
 ### 폴더 넣기
 
-앱의 「기기」에서 「폴더 넣기」를 눌러 맥의 폴더를 고르고, 기기의 넣을 자리를 정함. 터미널의 `hafs push`와 같은 동작임
+앱의 「기기」에서 「폴더 넣기」를 눌러 맥의 폴더를 고르고, 기기의 넣을 자리를 정함. 터미널의 `andrive push`와 같은 동작임
 
 ![기기의 넣을 자리를 정하는 앱 창](docs/app/folder-light.png)
 
@@ -177,7 +184,7 @@ MCP를 지원하는 AI 프로그램에 아래 설정을 넣음
 - 기기 화면의 허용 질문 확인. 보이지 않으면 케이블 다시 꽂기
 - **Parallels 같은 가상 컴퓨터가 USB 기기를 차지했는지 확인**. 그동안은 adb와 앱에 기기가 보이지 않음. 가상 컴퓨터의 USB 설정에서 기기를 맥으로 돌려놓기
 - 충전만 되는 케이블인지 확인
-- 볼륨이 멈췄을 때 `hafs stop --force`
+- 볼륨이 멈췄을 때 `andrive stop --force`
 
 ## 확인한 것과 확인하지 못한 것
 
@@ -196,9 +203,9 @@ xcode-select --install   # Command Line Tools가 없을 때만
 ./build.sh
 ```
 
-- `dist/Hossam Android Drive.app`: Apple 칩용 앱
-- `dist/Hossam-Android-Drive-0.1.8.zip`: 내려받기용 압축 파일. 서명과 실행 권한 유지
-- 이름과 판 번호: `Sources/hafs/Hub.swift`의 `appName`, `appVersion`
+- `dist/말랑말랑 Andrive.app`: Apple 칩용 앱
+- `dist/Mallang-Andrive-0.2.0.zip`: 내려받기용 압축 파일. 서명과 실행 권한 유지
+- 이름과 판 번호: `Sources/andrive/Hub.swift`의 `appName`, `appVersion`
 
 ## 라이선스
 

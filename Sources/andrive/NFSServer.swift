@@ -204,7 +204,7 @@ final class NFSServer {
                 mountOpen = false
                 return true
             }
-            guard granted else { hafs.log("마운트 요청 거절"); reply.u32(13); return true }
+            guard granted else { andrive.log("마운트 요청 거절"); reply.u32(13); return true }
             reply.u32(0); reply.opaque(handle(store.rootNode)); reply.u32(1); reply.u32(1)
         case 3, 4: break
         case 2, 5: reply.bool(false)

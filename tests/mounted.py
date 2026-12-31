@@ -14,7 +14,7 @@ SERIAL, WHAT = sys.argv[1:3]
 SIZE = int(next((a for a in sys.argv[3:] if a.isdigit()), 2048))
 VISIBLE = "--visible" in sys.argv or WHAT.startswith("finder")
 HERE = os.path.dirname(os.path.abspath(__file__))
-HAFS = os.path.join(HERE, "../.build/release/hafs")
+HAFS = os.path.join(HERE, "../.build/release/andrive")
 ADB = os.path.expanduser("~/Library/Android/sdk/platform-tools/adb")
 FOLDER = "hafs-mounted"
 ROOT = f"/sdcard/{FOLDER}"
@@ -256,7 +256,7 @@ def guard_name():
     """이 시험의 감시 프로세스만 찾는 이름. 볼륨 주소가 없으면 설치해 쓰고 있는 앱의 것까지 잡으므로 멈춘다."""
     source = isolated.source()
     assert source, "마운트한 볼륨이 없음"
-    return f"hafs __guard {re.escape(source)}"
+    return f"andrive __guard {re.escape(source)}"
 
 
 def guard():

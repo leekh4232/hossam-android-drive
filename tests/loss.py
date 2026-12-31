@@ -16,7 +16,7 @@ SERIAL = sys.argv[1]
 if not SERIAL.startswith("emulator-"): sys.exit("에뮬레이터에서만 시험합니다.")
 HERE = os.path.dirname(os.path.abspath(__file__))
 rest = sys.argv[2:]
-HAFS = os.path.abspath(rest.pop(0)) if rest and "/" in rest[0] else os.path.join(HERE, "../.build/release/hafs")
+HAFS = os.path.abspath(rest.pop(0)) if rest and "/" in rest[0] else os.path.join(HERE, "../.build/release/andrive")
 ADB = os.path.expanduser("~/Library/Android/sdk/platform-tools/adb")
 FOLDER = f"hafs-loss-{os.getpid()}"
 ROOT = f"/sdcard/{FOLDER}"
@@ -174,7 +174,7 @@ def settings():
     path = f"{SUPPORT}/settings.json"; os.makedirs(SUPPORT, exist_ok=True)
     cli("ls")
     def ask():
-        p = subprocess.run([HAFS, "mcp", "--serial", SERIAL, "--test-folder", FOLDER], input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "hafs_list_files", "arguments": {}}}) + "\n", capture_output=True, text=True, timeout=30)
+        p = subprocess.run([HAFS, "mcp", "--serial", SERIAL, "--test-folder", FOLDER], input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "andrive_list_files", "arguments": {}}}) + "\n", capture_output=True, text=True, timeout=30)
         return not json.loads(p.stdout.splitlines()[0])["result"].get("isError", False)
     for title, text, allowed in (("값 하나의 형식이 틀림", '{"allowAI":false,"openFinder":"yes"}', False), ("AI 값의 형식이 틀림", '{"allowAI":"no"}', False), ("잘린 파일", '{"allowAI":fal', False),
                                  ("빈 파일", "", False), ("이전 판의 파일", '{"openFinder":false}', True)):
@@ -270,7 +270,7 @@ def stopped():
 def ai_off():
     """AI 제어를 껐을 때"""
     os.makedirs(SUPPORT, exist_ok=True); open(f"{SUPPORT}/settings.json", "w").write('{"allowAI":false}')
-    names = ("hafs_list_devices", "hafs_volume_status", "hafs_list_files", "hafs_list_deleted", "hafs_delete")
+    names = ("andrive_list_devices", "andrive_volume_status", "andrive_list_files", "andrive_list_deleted", "andrive_delete")
     asks = "".join(json.dumps({"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": n, "arguments": {}}}) + "\n" for i, n in enumerate(names))
     p = subprocess.run([HAFS, "mcp", "--serial", SERIAL], input=asks, capture_output=True, text=True, timeout=30)
     replies = {r["id"]: r["result"] for r in map(json.loads, p.stdout.splitlines())}

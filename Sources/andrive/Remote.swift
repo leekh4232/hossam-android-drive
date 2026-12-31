@@ -408,7 +408,7 @@ enum Command {
                 show(done, "보관함을 비웠습니다.")
             default:
                 let result = try use { try $0.delete(rest, recursive: options.has("--recursive"), confirm: options.has("--confirm")) }
-                show(result, "파일 \(result.files)개를 보관함으로 옮겼습니다. 보려면 hafs trash")
+                show(result, "파일 \(result.files)개를 보관함으로 옮겼습니다. 보려면 andrive trash")
             }
             return 0
         } catch {

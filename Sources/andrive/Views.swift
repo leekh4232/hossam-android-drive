@@ -1,19 +1,19 @@
 import SwiftUI
 
-/// 화면의 색
+/// 화면의 색. 말랑말랑 디자인의 민트와 잉크 색을 쓴다.
 private enum Tint {
-    static let accent = pair(0x0064d6, 0x0a69d8)
-    static let accentText = pair(0x0056b8, 0x7bb9ff)
+    static let accent = pair(0x14735a, 0x1c7d63)
+    static let accentText = pair(0x14735a, 0x6fd8b5)
     static let danger = pair(0xc4231a, 0xc93a30)
     static let dangerText = pair(0xb01c14, 0xff9c94)
     static let dangerBack = pair(0xfdeceb, 0x40211f)
-    static let goodText = pair(0x17693a, 0x83d9a2)
-    static let goodBack = pair(0xe5f4ea, 0x1d3527)
-    static let window = pair(0xffffff, 0x1e2023)
-    static let fill = pair(0xe6e8ec, 0x3a3d43)
-    static let line = pair(0xd5d9de, 0x404449)
-    static let text = pair(0x17191c, 0xf1f2f4)
-    static let text2 = pair(0x50555c, 0xb6bbc3)
+    static let goodText = pair(0x14735a, 0x6fd8b5)
+    static let goodBack = pair(0xe6f8f1, 0x1b3a36)
+    static let window = pair(0xffffff, 0x1c1b2c)
+    static let fill = pair(0xe0f3eb, 0x35354c)
+    static let line = pair(0xdcdbe7, 0x403f58)
+    static let text = pair(0x1f1e38, 0xf2f1f8)
+    static let text2 = pair(0x5b5a78, 0xb9b8cc)
 
     private static func pair(_ light: Int, _ dark: Int) -> Color {
         func color(_ hex: Int) -> NSColor {

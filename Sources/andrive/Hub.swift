@@ -1,8 +1,8 @@
 import Foundation
 
 /// 이름과 판 번호는 여기서만 고친다. build.sh도 이 두 줄을 읽는다.
-let appName = "Hossam Android Drive"
-let appVersion = "0.1.8"
+let appName = "말랑말랑 Andrive"
+let appVersion = "0.2.0"
 
 struct Settings: Codable, Equatable {
     var autoConnect = true
@@ -74,7 +74,7 @@ struct FolderResult: Codable, Equatable {
     let failed: Bool
 }
 
-/// 앱의 화면과 `hafs status --json`이 함께 쓰는 지금 모습
+/// 앱의 화면과 `andrive status --json`이 함께 쓰는 지금 모습
 struct Snapshot: Codable, Equatable {
     enum Phase: String, Codable { case waiting, unauthorized, connecting, connected, stalled, ejecting, ejected }
     var phase = Phase.waiting
@@ -114,18 +114,18 @@ struct Snapshot: Codable, Equatable {
         }
     }
 
-    /// `hafs status`와 MCP의 답. 창, `--json`과 어긋나지 않게 이 값들로만 만든다.
+    /// `andrive status`와 MCP의 답. 창, `--json`과 어긋나지 않게 이 값들로만 만든다.
     var text: String {
         var lines: [String] = []
         if !isOpen { lines.append(phase == .unauthorized || phase == .connecting ? caption : "연결된 기기가 없습니다.") } else {
             if phase == .stalled { lines.append("\(caption).") }
             lines.append(progress.waiting > 0 ? "\(name)에 아직 저장되지 않은 파일 \(progress.waiting)개. 케이블을 뽑지 마세요."
                 : unsent + toCheck > 0 ? "지금 보내는 파일은 없지만 모두 저장된 것은 아닙니다."
-                : "모두 \(name)에 저장됨. 케이블을 뽑기 전에 hafs stop으로 꺼내세요.")
+                : "모두 \(name)에 저장됨. 케이블을 뽑기 전에 andrive stop으로 꺼내세요.")
         }
         if resending { lines.append("맥에 남아 있던 파일을 이어서 보내는 중: 남은 파일 \(unsent)개") } else if unsent > 0 {
             lines.append("보내지 못해 맥에 남은 파일 \(unsent)개: \(Unsent.folder.path)")
-            lines.append((isOpen ? "" : "기기를 다시 연결한 뒤 ") + "hafs resend나 앱의 「이어서 보내기」로 다시 보낼 수 있습니다.")
+            lines.append((isOpen ? "" : "기기를 다시 연결한 뒤 ") + "andrive resend나 앱의 「이어서 보내기」로 다시 보낼 수 있습니다.")
         }
         lines += checkLines
         if progress.finished > 0 { lines.append("이번 전송에서 저장한 파일: \(progress.finished)개") }
@@ -155,7 +155,7 @@ struct Refused: Equatable {
 }
 
 extension Snapshot {
-    /// 사용자가 직접 확인해야 하는 파일. 앱의 알림과 `hafs status`가 같은 말을 쓴다.
+    /// 사용자가 직접 확인해야 하는 파일. 앱의 알림과 `andrive status`가 같은 말을 쓴다.
     var checkLines: [String] {
         var lines: [String] = []
         if let doubtful, doubtful > 0 { lines.append("복사가 끝나기 전이었을 수 있어 이어서 보내지 않는 파일 \(doubtful)개: \(Unsent.folder.path)") }
@@ -164,7 +164,7 @@ extension Snapshot {
     }
 }
 
-/// 기기 찾기, 연결과 꺼내기, 다른 프로세스와 나누는 일을 맡는다. 앱과 `hafs start`가 함께 쓴다.
+/// 기기 찾기, 연결과 꺼내기, 다른 프로세스와 나누는 일을 맡는다. 앱과 `andrive start`가 함께 쓴다.
 final class Hub {
     struct Config {
         var adbPath: String?
@@ -400,7 +400,7 @@ final class Hub {
         }
     }
 
-    /// 꺼냈거나 꺼낼 것이 없으면 true. `hafs start`는 뒷정리와 함께 끝나므로 결과는 그 전에 `answer`로 알린다.
+    /// 꺼냈거나 꺼낼 것이 없으면 true. `andrive start`는 뒷정리와 함께 끝나므로 결과는 그 전에 `answer`로 알린다.
     @discardableResult
     func eject(force: Bool, answer: (String) -> Void = { _ in }) -> Bool {
         guard let session = current else {
@@ -488,7 +488,7 @@ final class Hub {
         return try Remote(adb: Adb(serial: session.adb.serial), root: session.root).list(path, limit: .max, offset: 0).items.filter { $0.type == "folder" }.map(\.name)
     }
 
-    /// 맥의 폴더를 복사해 넣는다. `hafs push`와 같은 길이라 진행, 취소, 덮어쓰기 확인, 꺼낼 때 기다리기를 함께 쓴다.
+    /// 맥의 폴더를 복사해 넣는다. `andrive push`와 같은 길이라 진행, 취소, 덮어쓰기 확인, 꺼낼 때 기다리기를 함께 쓴다.
     func pushFolder(_ source: URL, to target: String) {
         guard let session = current, lock.sync({ defer { pushingFolder = true }; return !pushingFolder }) else { return }
         let name = source.lastPathComponent, place = target.isEmpty ? "맨 위" : target
@@ -579,12 +579,12 @@ final class Hub {
             guard current != nil else { return reply { $0.error = "기기가 연결되어 있지 않습니다." } }
             resendUnsent()
             let now = snapshot()
-            reply { $0.text = now.resending ? "맥에 남은 파일 \(now.unsent)개를 이어서 보냅니다. 진행은 hafs status로 볼 수 있습니다." : "다시 보낼 파일이 없습니다." }
+            reply { $0.text = now.resending ? "맥에 남은 파일 \(now.unsent)개를 이어서 보냅니다. 진행은 andrive status로 볼 수 있습니다." : "다시 보낼 파일이 없습니다." }
         case "cancel":
             let text = cancelTransfers()
             reply { $0.text = text }
         case "begin": share(message, socket, reply)
-        default: reply { $0.error = "모르는 명령입니다. 앱과 hafs의 판이 다를 수 있습니다."; $0.code = 2 }
+        default: reply { $0.error = "모르는 명령입니다. 앱과 andrive의 판이 다를 수 있습니다."; $0.code = 2 }
         }
     }
 

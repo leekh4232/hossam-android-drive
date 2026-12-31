@@ -1,6 +1,6 @@
 import Foundation
 
-/// 켜져 있는 앱(또는 `hafs start`)과 다른 프로세스가 한 줄에 하나씩 주고받는 말. 쓰지 않는 칸은 비운다.
+/// 켜져 있는 앱(또는 `andrive start`)과 다른 프로세스가 한 줄에 하나씩 주고받는 말. 쓰지 않는 칸은 비운다.
 struct Message: Codable {
     var command = ""
     var who: String?, title: String?, text: String?, action: String?
@@ -46,7 +46,7 @@ enum Control {
 
     static func serve(_ answer: @escaping (Socket) -> Void) throws {
         try FileManager.default.createDirectory(at: Session.support, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        guard connect() == nil else { throw Failure("이미 켜져 있습니다. hafs status로 확인하세요.") }
+        guard connect() == nil else { throw Failure("이미 켜져 있습니다. andrive status로 확인하세요.") }
         unlink(path.path)
         let listener = socket(AF_UNIX, SOCK_STREAM, 0)
         guard withAddress({ bind(listener, $0, $1) }) == 0, listen(listener, 16) == 0 else { throw Failure("제어 통로를 열지 못했습니다.") }
@@ -65,7 +65,7 @@ enum Control {
         return withAddress({ Darwin.connect(socket.fd, $0, $1) }) == 0 ? socket : nil
     }
 
-    /// `hafs status`와 MCP가 함께 쓰는 답. 켜져 있지 않으면 `state`가 nil이다.
+    /// `andrive status`와 MCP가 함께 쓰는 답. 켜져 있지 않으면 `state`가 nil이다.
     static func status() -> (state: Snapshot?, text: String) {
         let reply = ask(Message(command: "status"), timeout: 5)
         return (reply?.state, reply?.text ?? reply?.error ?? "앱이 꺼져 있거나 응답이 없습니다.")

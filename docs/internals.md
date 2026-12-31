@@ -71,25 +71,25 @@ Finder, 명령줄, AI로 지운 파일은 기기의 숨은 폴더 `/sdcard/.hafs
 - `.nomedia`, `.env`, `.git` 같은 숨은 파일. **숨은 파일이 든 폴더는 Finder로 넣으면 폴더 전체가 실패**하고 앱이 까닭을 알림. 「폴더 넣기」, 명령줄, AI는 그 파일만 건너뛰고 개수를 알려 줌(`.DS_Store`와 `._` 파일은 예외로 정상)
 - 숨은 파일은 가져오기에서도 빠지며 따로 알리지 않음
 
-앱의 「폴더 넣기」는 `hafs push`와 같은 길(`Remote.push`)로 숨은 항목만 빼고 복사함. Finder로 넣을 때 숨은 항목만 빼지 않는 까닭은 원본을 잃을 수 있기 때문임. 빼려면 저장하지 않은 파일을 저장했다고 답해야 하는데, NFS 서버는 복사와 옮기기를 구별할 수 없고 Finder는 옮기기에 성공하면 원본을 지움
+앱의 「폴더 넣기」는 `andrive push`와 같은 길(`Remote.push`)로 숨은 항목만 빼고 복사함. Finder로 넣을 때 숨은 항목만 빼지 않는 까닭은 원본을 잃을 수 있기 때문임. 빼려면 저장하지 않은 파일을 저장했다고 답해야 하는데, NFS 서버는 복사와 옮기기를 구별할 수 없고 Finder는 옮기기에 성공하면 원본을 지움
 
 ### 터미널에서 연결
 
 앱 없이 시험할 때 사용함. 앱과 함께 켤 수 없음
 
 ```sh
-hafs start --test-folder hafs-test   # 새 시험 폴더 하나만 연결
-hafs start --all                     # 사진, 다운로드 등 공용 저장 공간 전체 연결
+andrive start --test-folder hafs-test   # 새 시험 폴더 하나만 연결
+andrive start --all                     # 사진, 다운로드 등 공용 저장 공간 전체 연결
 ```
 
 ### 앱과 함께 쓰는 명령
 
 ```sh
-hafs status          # 기기에 저장이 끝났는지 보기. --json이면 앱의 상태 전부
-hafs cancel          # 전송 취소
-hafs resend          # 맥에 남긴 파일 다시 보내기
-hafs stop            # 남은 전송을 마치고 꺼내기
-hafs stop --force    # 멈췄을 때 강제로 꺼내기
+andrive status          # 기기에 저장이 끝났는지 보기. --json이면 앱의 상태 전부
+andrive cancel          # 전송 취소
+andrive resend          # 맥에 남긴 파일 다시 보내기
+andrive stop            # 남은 전송을 마치고 꺼내기
+andrive stop --force    # 멈췄을 때 강제로 꺼내기
 ```
 
 ### 파일을 바로 다루는 명령
@@ -97,16 +97,16 @@ hafs stop --force    # 멈췄을 때 강제로 꺼내기
 앱이 켜져 있으면 앱의 연결을 함께 쓰고 창에 기록이 남음. 꺼져 있으면 직접 연결함. 경로는 `/sdcard` 기준임. `--json`을 붙이면 기계가 읽는 결과가 나옴. 종료 코드는 0 성공, 1 실패, 2 잘못된 사용법, 3 삭제 확인 필요
 
 ```sh
-hafs devices
-hafs ls DCIM --limit 20
-hafs push ~/Downloads/a.pdf Download
-hafs pull DCIM/Camera ~/Desktop
-hafs mkdir "Download/새 폴더"
-hafs mv Download/a.pdf "Download/새 폴더"
-hafs rm "Download/새 폴더" --recursive --confirm
-hafs trash
-hafs restore 1798193171123-fb034206
-hafs empty --confirm
+andrive devices
+andrive ls DCIM --limit 20
+andrive push ~/Downloads/a.pdf Download
+andrive pull DCIM/Camera ~/Desktop
+andrive mkdir "Download/새 폴더"
+andrive mv Download/a.pdf "Download/새 폴더"
+andrive rm "Download/새 폴더" --recursive --confirm
+andrive trash
+andrive restore 1798193171123-fb034206
+andrive empty --confirm
 ```
 
 - 같은 이름: `--overwrite` 없이는 실패. 한 번에 옮길 것끼리 이름이 같으면(대소문자 무시) `--overwrite`가 있어도 시작 전에 거절
@@ -118,14 +118,14 @@ hafs empty --confirm
 
 ### MCP
 
-AI 프로그램이 `hafs mcp`를 실행하고 표준 입출력으로 대화함. 도구 10개는 위 명령과 같은 코드를 씀. 2026-07-28 규격과 이전 규격을 모두 받음
+AI 프로그램이 `andrive mcp`를 실행하고 표준 입출력으로 대화함. 도구 10개는 위 명령과 같은 코드를 씀. 2026-07-28 규격과 이전 규격을 모두 받음
 
 - 삭제와 덮어쓰기: 앱 창에서 사람이 단추를 눌러야 실행, 5분 동안 답이 없으면 거절
 - 앱이 꺼져 있을 때: 보기, 넣기, 가져오기는 되고 삭제와 덮어쓰기는 거절
 - 보관함 비우기: AI 도구 없음
 - AI 제어를 껐을 때: 모든 도구가 꺼져 있다는 것과 켜는 법만 답함
 
-셸을 쓸 수 있는 AI가 `hafs rm --confirm`이나 `adb`를 직접 실행하면 이 확인을 거치지 않음
+셸을 쓸 수 있는 AI가 `andrive rm --confirm`이나 `adb`를 직접 실행하면 이 확인을 거치지 않음
 
 ## 언어 선택
 
@@ -177,12 +177,12 @@ NFS 서버를 직접 쓴 까닭은 모든 요청의 응답 시간과 임시 보�
 - 원래 자리 표시: 임시 파일의 확장 속성에 기기 번호, 경로, 다 쓴 내용인지를 적어 둠. 앱이 갑자기 끝나도 다음에 켤 때 이 표시로 `unsent`에 옮김
 - 쓰는 중이었을 수 있는 파일: `다 복사되지 않았을 수 있음`이 붙은 폴더에 따로 두고 이어서 보내지 않음. macOS는 쓰는 도중에도 COMMIT을 보내므로 이것만으로는 다 썼다고 보지 않음
 - 다 썼다고 보는 때: 마지막 쓰기 뒤에 수정 시각을 적었을 때, COMMIT을 받고 20초 넘게 쓰기가 없을 때, 쓰는 프로그램이 없는 것을 확인하고 정상으로 꺼냈을 때. 밖에서 볼륨이 꺼졌으면 마지막 쓰기가 1.5초보다 오래된 파일
-- 0.1.4까지의 판이 남긴 임시 파일: 원래 자리를 알 수 없어 옮기지 않고, 있다는 것을 앱과 `hafs status`에 알림
+- 0.1.4까지의 판이 남긴 임시 파일: 원래 자리를 알 수 없어 옮기지 않고, 있다는 것을 앱과 `andrive status`에 알림
 - 기기에서 폴더가 없어졌을 때: 보내기 전인 파일은 남기고, 보낼 때 폴더를 다시 만듦
 
 ## 기기에 저장하는 순서
 
-Finder의 복사 완료는 맥의 임시 보관이 끝났다는 뜻임. 기기 저장 완료는 앱의 「전송」이나 `hafs status`로 확인함
+Finder의 복사 완료는 맥의 임시 보관이 끝났다는 뜻임. 기기 저장 완료는 앱의 「전송」이나 `andrive status`로 확인함
 
 1. 맥의 임시 파일에 모으기
 2. 기기의 남은 공간을 다시 읽어 모자라면 실패 처리. 함께 보내는 파일의 남은 크기도 셈
@@ -190,7 +190,7 @@ Finder의 복사 완료는 맥의 임시 보관이 끝났다는 뜻임. 기기 �
 4. 임시 이름인 채로 `fsync`로 저장 장치까지 쓰게 하고, 크기와 SHA-256이 원본과 같은지 확인
 5. 원래 이름으로 바꾸고 크기를 다시 확인한 뒤 완료로 기록
 
-4번의 `fsync`를 빼면 안 됨. 공간이 모자라 쓰지 못한 뒷부분도 기기의 메모리에는 남아 있어 크기와 SHA-256은 맞는 것처럼 보임. 확인에 드는 시간은 에뮬레이터에서 1GB에 약 1초임. `hafs push`, 「폴더 넣기」, MCP, 이어서 보내기도 2~4번을 똑같이 거침
+4번의 `fsync`를 빼면 안 됨. 공간이 모자라 쓰지 못한 뒷부분도 기기의 메모리에는 남아 있어 크기와 SHA-256은 맞는 것처럼 보임. 확인에 드는 시간은 에뮬레이터에서 1GB에 약 1초임. `andrive push`, 「폴더 넣기」, MCP, 이어서 보내기도 2~4번을 똑같이 거침
 
 - 덮어쓰기: 맥이 알고 있던 파일만 대체, 그 사이 기기에 생긴 같은 이름의 파일은 덮어쓰지 않고 실패 처리
 - 맥의 공간: 500MB를 남기고 더 받지 않음. Finder에는 공간 부족으로 답하고 앱에 까닭 표시

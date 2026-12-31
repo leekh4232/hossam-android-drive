@@ -88,7 +88,7 @@ def ai():
     start("설정")
     hafs("push", f"{WORK}/녹음", "", "--overwrite")
     mcp = subprocess.Popen([HAFS, "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-    def ask(): mcp.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "hafs_delete", "arguments": {"paths": ["녹음/예시 녹음 1월.m4a", "녹음/예시 녹음 2월.m4a"], "confirm": True}}}) + "\n"); mcp.stdin.flush()
+    def ask(): mcp.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "andrive_delete", "arguments": {"paths": ["녹음/예시 녹음 1월.m4a", "녹음/예시 녹음 2월.m4a"], "confirm": True}}}) + "\n"); mcp.stdin.flush()
     ask(); check("AI 삭제는 앱의 확인을 기다림", wait(lambda: len(state()["approvals"]) == 1) and "1월" in shell(f"ls {ROOT}/녹음"))
     time.sleep(0.6)
     check("취소 단추는 지우지 않음", press("취소") and "허락하지" in mcp.stdout.readline() and "1월" in shell(f"ls {ROOT}/녹음"))
@@ -176,7 +176,7 @@ def buttons():
     app.ask("tab", "기기"); time.sleep(0.6); check("단추를 누르면 연결", press("다시 연결") and connected("FAKEB"), state().get("problem"))
     app.ask("tab", "설정"); time.sleep(0.6); press("꽂으면 저절로 연결"); wait(lambda: state()["settings"]["autoConnect"]); adb.plug(); wait(lambda: state()["phase"] == "waiting"); adb.plug("FAKEB"); check("다시 켜면 저절로 연결", connected("FAKEB"))
     check("설정이 파일에 남음", (lambda s: (s["openFinder"], s["autoConnect"]) == (False, True))(json.load(open(f"{isolated.SUPPORT}/settings.json"))))
-    app.ask("shown"); app.ask("menu", "창 열기"); check("메뉴 막대의 창 열기", shown("창")); app.ask("menu", "사용법"); check("메뉴 막대의 사용법", shown("https://hossam.kr/apps/hossam-android-drive/manual.html"))
+    app.ask("shown"); app.ask("menu", "창 열기"); check("메뉴 막대의 창 열기", shown("창")); app.ask("menu", "사용법"); check("메뉴 막대의 사용법", shown("https://hossam.kr/apps/mallang-andrive/manual.html"))
     main = [item for item in app.ask("main").split("|") if not item.startswith("Close All")] # macOS가 스스로 넣는 항목은 뺀다.
     check("화면 위의 메뉴가 모두 이어짐", len(main) == 6 and all(item.endswith("true") for item in main) and "".join(item.split()[-2] for item in main if len(item.split()[-2]) == 1) == "hqwm", main)
     app.ask("close"); check("처음 닫을 때 계속 켜져 있다고 알림", shown("창을 닫아도 계속 켜져 있습니다") and wait(lambda: state()["settings"]["sawCloseNotice"])); app.ask("close"); time.sleep(0.5); check("다시 닫을 때는 묻지 않고 연결도 그대로", app.ask("shown") == "" and state()["phase"] == "connected")

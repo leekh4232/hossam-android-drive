@@ -12,7 +12,7 @@ from nfs_client import *
 
 SERIAL = sys.argv[1]
 HERE = os.path.dirname(os.path.abspath(__file__))
-HAFS = sys.argv[2] if len(sys.argv) > 2 else os.path.join(HERE, "../.build/release/hafs")
+HAFS = sys.argv[2] if len(sys.argv) > 2 else os.path.join(HERE, "../.build/release/andrive")
 ADB = os.path.expanduser("~/Library/Android/sdk/platform-tools/adb")
 FOLDER = "hafs-direct"
 ROOT = f"/sdcard/{FOLDER}"

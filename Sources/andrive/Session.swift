@@ -27,7 +27,7 @@ final class Session {
     /// Finder 등 밖에서 볼륨을 꺼내 남은 전송을 마치기 시작할 때 부른다.
     var onOutside: () -> Void = {}
     static let unmounted = "볼륨을 꺼냈습니다."
-    static let stillMounted = "볼륨을 꺼내지 못했습니다. hafs stop --force를 다시 실행하세요."
+    static let stillMounted = "볼륨을 꺼내지 못했습니다. andrive stop --force를 다시 실행하세요."
     /// 보관함에 넣은 수. 지우기가 잠잠해진 뒤 부른다.
     var onTrash: (Int) -> Void = { _ in }
 
@@ -125,7 +125,7 @@ final class Session {
             if let ended { return ended }
             let clean = !mounts || Mounter.isMounted(server.source)
             if let reason = force ? nil : Mounter.unmount(server.source) {
-                return (false, "다른 프로그램이 쓰고 있어 꺼내지 못했습니다. 열린 파일과 Finder 창을 닫고 다시 하거나 강제로 꺼내세요(hafs stop --force).\n\(reason)")
+                return (false, "다른 프로그램이 쓰고 있어 꺼내지 못했습니다. 열린 파일과 Finder 창을 닫고 다시 하거나 강제로 꺼내세요(andrive stop --force).\n\(reason)")
             }
             while !store.drain(clean: clean) { usleep(200_000) }
             let older = Unsent.files(adb.serial).count, olderDoubtful = Unsent.doubtful
